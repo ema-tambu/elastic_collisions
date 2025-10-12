@@ -4,30 +4,37 @@ from typing import List, Tuple, Union
 import matplotlib.pyplot as plt
 from matplotlib.patches import Circle, Rectangle
 
-default_dtype = np.longdouble
+npDef = np.longdouble
+npDef_linalg = np.float64
+epsTol = npDef(1e-12)
+def npArray(*args, **kwargs):
+    return np.array(*args, dtype=npDef, **kwargs)
+
+def npZeros(*args, **kwargs):
+    return np.zeros(*args, dtype=npDef, **kwargs)
 
 class Disk():
     def __init__(self, 
-                 radius=1.0, 
-                 position=(0.0, 0.0),
-                 velocity=(0.0, 0.0),
-                 mass=1.0):
+                 radius: npDef = npDef(1.0),
+                 position: Tuple[npDef, npDef] = (npDef(0.0), npDef(0.0)),
+                 velocity: Tuple[npDef, npDef] = (npDef(0.0), npDef(0.0)),
+                 mass: npDef = npDef(1.0)):
         self.radius = radius
-        self.center = np.array(position)
-        self.velocity = np.array(velocity)
+        self.center = npArray(position)
+        self.velocity = npArray(velocity)
         self.mass = mass
 
-    def velocity_norm(self):
+    def velocity_norm(self) -> npDef:
         return np.linalg.norm(self.velocity)
 
 class CollisionEngine():
     """
     A class to handle collision detection and response between disks and walls.
     """
-    def __init__(self, 
-                 friction_coefficient=0.1, 
-                 gravity_acceleration=9.80665,
-                 eps_tolerance=1e-10):
+    def __init__(self,
+                 friction_coefficient: npDef = npDef(0.1),
+                 gravity_acceleration: npDef = npDef(9.80665),
+                 eps_tolerance: npDef = epsTol):
         self.mu = friction_coefficient
         self.g = gravity_acceleration
         self.eps_tol = eps_tolerance
@@ -35,11 +42,11 @@ class CollisionEngine():
     # functions for collision wall - disk
     def circle_centers_tangent_to_wall_on_line(
         self,
-        wall_line: np.ndarray,
-        constraint_line: np.ndarray,
-        r: float,
-        tol: float = 1e-12
-    ) -> List[Tuple[float, float]]:
+        wall_line: np.ndarray = npArray([]),
+        constraint_line: np.ndarray = npArray([]),
+        r: npDef = npDef(1.0),
+        tol: npDef = epsTol
+    ) -> List[Tuple[npDef, npDef]]:
         """
         Return list of (x_c, y_c) centers of circle(s) of radius r that are
         tangent to line W: a_w x + b_w y + c_w = 0 and whose center lies on
@@ -51,11 +58,11 @@ class CollisionEngine():
         a_t, b_t, c_t = constraint_line
 
         # sanity
-        if r < 0:
+        if r < npDef(0.0):
             raise ValueError("radius must be non-negative")
-        if abs(a_w) < tol and abs(b_w) < tol:
+        if np.abs(a_w) < tol and np.abs(b_w) < tol:
             raise ValueError("wall line W is invalid (a_w and b_w both zero)")
-        if abs(a_t) < tol and abs(b_t) < tol:
+        if np.abs(a_t) < tol and np.abs(b_t) < tol:
             raise ValueError("constraint line t is invalid (a_t and b_t both zero)")
         
         # The distance from a point (x,y) to wall_line must equal r
@@ -73,7 +80,7 @@ class CollisionEngine():
         
         for sign in [+1, -1]:
             # Create the shifted line equation: a_w*x + b_w*y + (c_w - sign*target_distance) = 0
-            shifted_line = np.array([a_w, b_w, c_w - sign * target_distance])
+            shifted_line = npArray([a_w, b_w, c_w - sign * target_distance])
             
             # Find intersection between constraint_line and shifted_line
             # Solve the system:
@@ -81,22 +88,31 @@ class CollisionEngine():
             # a_w*x + b_w*y + (c_w - sign*target_distance) = 0
             
             # Matrix form: [[a_t, b_t], [a_w, b_w]] * [x, y]^T = [-c_t, -(c_w - sign*target_distance)]^T
-            A = np.array([[a_t, b_t], [a_w, b_w]])
-            b = np.array([-c_t, -(c_w - sign * target_distance)])
-            
+            A = npArray([[a_t, b_t], [a_w, b_w]])
+            b = npArray([-c_t, -(c_w - sign * target_distance)])
+
             try:
                 # Check if the system is solvable
                 det = a_t * b_w - a_w * b_t
-                if abs(det) < tol:
+                if np.abs(det) < tol:
                     # Lines are parallel or coincident
                     continue
                 
-                solution = np.linalg.solve(A, b)
-                x, y = solution[0], solution[1]
+                # solution = np.linalg.solve(A.astype(npDef_linalg), b.astype(npDef_linalg)).astype(npDef)
+                # x, y = solution[0], solution[1]
+                # solve the 2x2 system manually to avoid precision issues
+                a_, b_, c_, d_ = A.flatten()
+                det = a_*d_ - b_*c_
+                e_, f_ = b
+                det = a_ * d_ - b_ * c_
+                if det == 0:
+                    raise ValueError("Matrix is singular")
+                x = (e_ * d_ - b_ * f_) / det
+                y = (a_ * f_ - e_ * c_) / det
                 
                 # Verify the solution satisfies both equations (accounting for floating point errors)
-                if (abs(a_t*x + b_t*y + c_t) < tol and 
-                    abs(a_w*x + b_w*y + c_w - sign * target_distance) < tol):
+                if (np.abs(a_t*x + b_t*y + c_t) < tol and 
+                    np.abs(a_w*x + b_w*y + c_w - sign * target_distance) < tol):
                     solutions.append((x, y))
                     
             except np.linalg.LinAlgError:
@@ -107,7 +123,7 @@ class CollisionEngine():
         for sol in solutions:
             is_duplicate = False
             for existing in unique_solutions:
-                if np.linalg.norm(np.array(sol) - np.array(existing)) < tol:
+                if np.linalg.norm(npArray(sol) - npArray(existing)) < tol:
                     is_duplicate = True
                     break
             if not is_duplicate:
@@ -117,12 +133,12 @@ class CollisionEngine():
 
     def travel_with_friction(
             self, 
-            A: Tuple[float,float],
-            B: Tuple[float,float],
-            v: Tuple[float,float],
-            mu: float,
-            g: float
-        ) -> Union[float, Tuple[Tuple[float,float], float]]:
+            A: Tuple[npDef,npDef],
+            B: Tuple[npDef,npDef],
+            v: Tuple[npDef,npDef],
+            mu: npDef,
+            g: npDef
+        ) -> Union[npDef, Tuple[Tuple[npDef,npDef], npDef]]:
         """
         A=(xA,yA), B=(xB,yB), v=(vx,vy). Returns:
         - time (float) if reaches B, or
@@ -131,26 +147,28 @@ class CollisionEngine():
         xA,yA = A; xB,yB = B; vx,vy = v
         dx,dy = xB-xA, yB-yA
         v0 = np.sqrt(vx*vx + vy*vy)
-        if v0 == 0:
-            return 0.0 if dx==0 and dy==0 else ((xA,yA), 0.0)
+        if v0 == npDef(0.0):
+            return npDef(0.0) if dx==npDef(0.0) and dy==npDef(0.0) else ((xA,yA), npDef(0.0))
         ux,uy = vx/v0, vy/v0
         s_target = dx*ux + dy*uy            # signed distance along velocity direction
         if s_target <= 0:                    # B is at or behind A in motion direction
-            return float('inf') if s_target < 0 else 0.0
+            return np.inf if s_target < npDef(0.0) else npDef(0.0)
         a = mu * g
-        if a <= 0:                           # no deceleration
+        if a <= npDef(0.0):                           # no deceleration
             return s_target / v0
-        disc = v0*v0 - 2*a*s_target
-        if disc >= 0:                        # can reach B
+        disc = v0*v0 - npDef(2.0)*a*s_target
+        if disc >= npDef(0.0):                        # can reach B
             return (v0 - np.sqrt(disc)) / a
         # cannot reach B: compute stopping point and time to stop
-        s_stop = v0*v0 / (2*a)
+        s_stop = v0*v0 / (npDef(2.0)*a)
         t_stop = v0 / a
         x_stop = xA + ux * s_stop
         y_stop = yA + uy * s_stop
         return ((x_stop, y_stop), t_stop)
 
-    def collision_disk_line(self, disk, line):
+    def collision_disk_line(self, 
+                            disk: Disk,
+                            line: np.ndarray) -> npDef:
         """
         This function computes the length and the time of collision for
          a disk with a given trajectory and a given line, which is the 
@@ -159,7 +177,7 @@ class CollisionEngine():
         A = disk.center
         V = disk.velocity
         # compute the line parallel to V that passes through A
-        trajectory_line = np.array([-V[1], V[0], V[1]*A[0] - V[0]*A[1]]) 
+        trajectory_line = npArray([-V[1], V[0], V[1]*A[0] - V[0]*A[1]])
         
         try:
             B1, B2 = self.circle_centers_tangent_to_wall_on_line(line, trajectory_line, disk.radius)
@@ -172,44 +190,48 @@ class CollisionEngine():
             B = self.circle_centers_tangent_to_wall_on_line(line, trajectory_line, disk.radius)
         
         if not B:
-            return float('inf')  # no intersection, no collision
+            return np.inf # no intersection, no collision
         
         try:
             t = self.travel_with_friction(A, B, V, self.mu, self.g)
             # check if t is a float or a tuple
             if isinstance(t, tuple) or t <= self.eps_tol:
-                return float('inf') # stops before reaching the wall
+                return np.inf # stops before reaching the wall
             return t
         except:
             B_prime, t = self.travel_with_friction(A, B, V, self.mu, self.g)
-            return float('inf')
+            return np.inf
 
     # functions for collision disk - disk
-    def intersect_line_circle(self, line, circumference):
+    def intersect_line_circle(self, 
+                              line: np.ndarray,
+                              circumference: np.ndarray) -> List[Tuple[npDef, npDef]]:
         a, b, c = line
         xc, yc, r = circumference
         if a == b == 0: return []  # Invalid line
         if b != 0:
             # Express y in terms of x: y = (-a*x - c)/b
             def y(x): return (-a*x - c)/b
-            A = a**2/b**2 + 1
-            B = 2*a*c/b**2 + 2*a*yc/b - 2*xc
-            C = c**2/b**2 + 2*c*yc/b + xc**2 + yc**2 - r**2
-            D = B**2 - 4*A*C
+            A = a**2/b**2 + npDef(1.0)
+            B = npDef(2.0)*a*c/b**2 + npDef(2.0)*a*yc/b - npDef(2.0)*xc
+            C = c**2/b**2 + npDef(2.0)*c*yc/b + xc**2 + yc**2 - r**2
+            D = B**2 - npDef(4.0)*A*C
             if D < 0: return []
-            x1 = (-B - np.sqrt(D)) / (2*A)
-            x2 = (-B + np.sqrt(D)) / (2*A)
-            return [(x1, y(x1))] if D == 0 else [(x1, y(x1)), (x2, y(x2))]
+            x1 = (-B - np.sqrt(D)) / (npDef(2.0)*A)
+            x2 = (-B + np.sqrt(D)) / (npDef(2.0)*A)
+            return [(x1, y(x1))] if D == npDef(0.0) else [(x1, y(x1)), (x2, y(x2))]
         else:
             # Vertical line: x = -c/a
             x = -c/a
             D = r**2 - (x - xc)**2
-            if D < 0: return []
+            if D < npDef(0.0): return []
             y1 = yc - np.sqrt(D)
             y2 = yc + np.sqrt(D)
-            return [(x, y1)] if D == 0 else [(x, y1), (x, y2)]
+            return [(x, y1)] if D == npDef(0.0) else [(x, y1), (x, y2)]
 
-    def collision_disk_disk(self, diskA, diskB):
+    def collision_disk_disk(self, 
+                            diskA: Disk, 
+                            diskB: Disk) -> npDef:
         """
         This function computes the length and the time of collision for
             two disks with given trajectories.
@@ -227,32 +249,35 @@ class CollisionEngine():
         if diskB.velocity_norm() > self.eps_tol:
             V_rel = diskA.velocity - diskB.velocity
             if np.linalg.norm(V_rel) < self.eps_tol:
-                return float('inf')  # No relative motion, no collision
+                return np.inf # no relative motion, no collision
             diskA.velocity = V_rel
-            diskB.velocity = np.zeros(2) # make sure it's exactly zero
+            diskB.velocity = npZeros(2) # make sure it's exactly zero
         
         # diskB is stationary
         A = diskA.center
         V = diskA.velocity
-        trajectory_line_diskA = np.array([-V[1], V[0], V[1]*A[0] - V[0]*A[1]])
+        trajectory_line_diskA = npArray([-V[1], V[0], V[1]*A[0] - V[0]*A[1]])
 
         circumference_diskB = (diskB.center[0], diskB.center[1], (diskA.radius + diskB.radius))
         intersection_points = self.intersect_line_circle(trajectory_line_diskA, circumference_diskB)
         if not intersection_points:
-            return float('inf')  # No intersection, no collision
+            return np.inf  # No intersection, no collision
         # Choose the intersection point closest to A
-        B = min(intersection_points, key=lambda P: np.linalg.norm(np.array(P) - A))
+        B = min(intersection_points, key=lambda P: np.linalg.norm(npArray(P) - A))
         try:
             t = self.travel_with_friction(A, B, V, self.mu, self.g)
             if isinstance(t, tuple) or t <= self.eps_tol:
-                return float('inf') # stops before reaching the other disk
+                return np.inf # stops before reaching the other disk
             return t
         except:
             B_prime, t = self.travel_with_friction_no_solution(A, B, V, self.mu, self.g)
-            return float('inf')
+            return np.inf
 
     # function to resolve collisions
-    def resolve_collisions(self, collisions, disks, wall_lines):
+    def resolve_collisions(self, 
+                           collisions: List[dict],
+                           disks: List[Disk], 
+                           wall_lines: List[str]) -> None:
         """
         This function resolves all collisions that occur at the same time.
         It updates the velocities of the disks involved in the collisions.
@@ -269,12 +294,12 @@ class CollisionEngine():
         print("Resolving collisions...")
 
         # find the minimum collision time
-        min_time = min(collision['time'] for collision in collisions)
+        min_time = np.min(npArray([collision['time'] for collision in collisions]))
         print(f"Minimum collision time: {min_time}")
 
         # take the elements involved in the collisions
-        elements_involved = [collision['elements'] for collision in collisions if abs(collision['time'] - min_time) < self.eps_tol]
-        assert len(elements_involved) > 0, "No collisions to resolve"
+        elements_involved = [collision['elements'] for collision in collisions if np.abs(collision['time'] - min_time) < self.eps_tol]
+        assert len(elements_involved) > npDef(0.0), "No collisions to resolve"
         assert all(len(e) == 2 for e in elements_involved), "Each collision must involve exactly two elements"
         print(f"Elements involved in collisions at time {min_time}: {elements_involved}")
 
@@ -289,7 +314,7 @@ class CollisionEngine():
             # Compute the normal vector at the point of contact
             normal = diskB.center - diskA.center
             normal /= np.linalg.norm(normal)
-            tangent = np.array([-normal[1], normal[0]])
+            tangent = npArray([-normal[1], normal[0]])
 
             # Decompose velocities into normal and tangential components
             vA_n = np.dot(diskA.velocity, normal)
@@ -299,8 +324,8 @@ class CollisionEngine():
 
             # Compute new normal velocities using 1D elastic collision equations
             mA, mB = diskA.mass, diskB.mass
-            diskA.velocity = ( (mA - mB) / (mA + mB) ) * vA_n * normal + ( (2 * mB) / (mA + mB) ) * vB_n * normal + vA_t * tangent
-            diskB.velocity = ( (2 * mA) / (mA + mB) ) * vA_n * normal + ( (mB - mA) / (mA + mB) ) * vB_n * normal + vB_t * tangent
+            diskA.velocity = ( (mA - mB) / (mA + mB) ) * vA_n * normal + ( (npDef(2.0) * mB) / (mA + mB) ) * vB_n * normal + vA_t * tangent
+            diskB.velocity = ( (npDef(2.0) * mA) / (mA + mB) ) * vA_n * normal + ( (mB - mA) / (mA + mB) ) * vB_n * normal + vB_t * tangent
             print(f"Updated velocities: DiskA {diskA.velocity}, DiskB {diskB.velocity}")
             return
         elif isinstance(elem1, Disk) and isinstance(elem2, str):
@@ -315,9 +340,9 @@ class CollisionEngine():
         print(f"Disk-Wall collision between disk at {disk.center} and wall '{wall_key}'")
         wall_line = wall_lines[wall_key]
         a, b, c = wall_line
-        normal = np.array([b, a])
+        normal = npArray([b, a])
         normal /= np.linalg.norm(normal)
-        tangent = np.array([-normal[1], normal[0]])
+        tangent = npArray([-normal[1], normal[0]])
         v_n = np.dot(disk.velocity, normal)
         v_t = np.dot(disk.velocity, tangent)
         disk.velocity = v_n * normal - v_t * tangent
@@ -330,59 +355,63 @@ class Table():
     A class representing a rectangular billiard table with disks and walls.
     """
     def __init__(self, 
-                 width=10.0, 
-                 height=5.0,
-                 max_velocity=5.0,
-                 eps_tolerance=1e-10):
+                 width: npDef = npDef(10.0),
+                 height: npDef = npDef(5.0),
+                 max_velocity: npDef = npDef(5.0),
+                 eps_tolerance: npDef = epsTol):
         self.width = width
         self.height = height
-        self.left = -width / 2
-        self.right = width / 2
-        self.bottom = -height / 2
-        self.top = height / 2
+        self.left = -width / npDef(2.0)
+        self.right = width / npDef(2.0)
+        self.bottom = -height / npDef(2.0)
+        self.top = height / npDef(2.0)
         self.disks = []
         self.eps_tolerance = eps_tolerance
         self.max_velocity = max_velocity
 
         # a line is an array [a, b, c] representing ax + by + c = 0
         self.wall_lines = {
-            'top': np.array([0, 1, -self.top]),
-            'bottom': np.array([0, 1, -self.bottom]),
-            'left': np.array([1, 0, -self.left]),
-            'right': np.array([1, 0, -self.right])
+            'top': npArray([0, 1, -self.top]),
+            'bottom': npArray([0, 1, -self.bottom]),
+            'left': npArray([1, 0, -self.left]),
+            'right': npArray([1, 0, -self.right])
         }
 
         # Initialize the collision engine
         self.collision_engine = CollisionEngine()
 
-    def add_disk(self, disk):
+    def add_disk(self, 
+                 disk: Disk) -> None:
         self.disks.append(disk)
-    
-    def stationary_status(self):
+
+    def stationary_status(self) -> bool:
         for disk in self.disks:
             if disk.velocity_norm() > self.eps_tolerance:
                 return False
         return True
-    
-    def system_energy(self):
-        total_energy = 0.0
+
+    def system_energy(self) -> npDef:
+        total_energy = npDef(0.0)
         for disk in self.disks:
             v = disk.velocity_norm()
-            total_energy += 0.5 * disk.mass * v * v
+            total_energy += npDef(0.5) * disk.mass * v * v
         return total_energy
 
-    def kick_disk(self, disk_index, power, angle):
+    def kick_disk(self, 
+                  disk_index: int,
+                  power: npDef,
+                  angle: npDef) -> None:
         if disk_index < 0 or disk_index >= len(self.disks):
             raise IndexError("Disk index out of range.")
-        assert power >= 0, "Power must be non-negative."
-        assert power <= 1, "Power must be at most 1."
-        assert 0 <= angle < 360, "Angle must be in [0, 360)."
+        assert power >= npDef(0.0), "Power must be non-negative."
+        assert power <= npDef(1.0), "Power must be at most 1."
+        assert npDef(0.0) <= angle < npDef(360.0), "Angle must be in [0, 360)."
 
         angle_rad = np.radians(angle)
-        self.disks[disk_index].velocity += self.max_velocity * power * np.array([np.cos(angle_rad), np.sin(angle_rad)])
+        self.disks[disk_index].velocity += self.max_velocity * power * npArray([np.cos(angle_rad), np.sin(angle_rad)])
         self.evolve()
 
-    def compute_collisions(self):
+    def compute_collisions(self) -> List[dict]:
         """
         Compute all collisions for the current state of the system.
         """
@@ -400,7 +429,7 @@ class Table():
         for diskA in self.disks:
             # check if disk has an initial velocity
             if diskA.velocity_norm() < self.eps_tolerance:
-                diskA.velocity = np.zeros(2) # make sure it's exactly zero
+                diskA.velocity = npZeros(2) # make sure it's exactly zero
                 continue
 
             # the next two for loops could be done independently and in parallel
@@ -432,7 +461,12 @@ class Table():
         return collisions
 
     # functions for evolving the system
-    def particle_position(self, P0, v0, t, mu, g):
+    def particle_position(self, 
+                          P0: Tuple[npDef, npDef],
+                          v0: Tuple[npDef, npDef], 
+                          t: npDef,
+                          mu: npDef, 
+                          g: npDef) -> Tuple[npDef, npDef, npDef, npDef]:
         """
         Compute the final position and velocity of a particle on a 2D plane subject to kinetic friction.
 
@@ -460,13 +494,13 @@ class Table():
         v0_mag = np.hypot(vx0, vy0)  # initial speed magnitude
 
         # If no initial speed -> stays in place with zero velocity
-        if v0_mag == 0:
-            return (x0, y0, 0.0, 0.0)
+        if v0_mag == npDef(0.0):
+            return (x0, y0, npDef(0.0), npDef(0.0))
 
         a = mu * g  # deceleration magnitude (always >= 0)
 
         # Handle zero friction (a == 0): constant velocity motion
-        if a == 0:
+        if a == npDef(0.0):
             # displacement = v0 * t, velocity unchanged
             x = x0 + vx0 * t
             y = y0 + vy0 * t
@@ -477,19 +511,19 @@ class Table():
 
         # distance traveled along initial direction
         if t <= t_stop:
-            s = v0_mag * t - 0.5 * a * t**2
+            s = v0_mag * t - npDef(0.5) * a * t**2
             speed = v0_mag - a * t
         else:
             # particle already stopped before time t
-            s = v0_mag**2 / (2 * a)
-            speed = 0.0
+            s = v0_mag**2 / (npDef(2.0) * a)
+            speed = npDef(0.0)
 
         # numeric safety: clamp tiny negative speeds to 0
-        if speed < 1e-12:
-            speed = 0.0
+        if speed < epsTol:
+            speed = npDef(0.0)
 
         # unit vector along initial velocity
-        direction = np.array([vx0, vy0], dtype=float) / v0_mag
+        direction = npArray([vx0, vy0]) / v0_mag
         displacement = s * direction
         x = x0 + displacement[0]
         y = y0 + displacement[1]
@@ -500,7 +534,8 @@ class Table():
 
         return (x, y, vx_final, vy_final)
 
-    def advance_system_dt(self, dt):
+    def advance_system_dt(self, 
+                          dt: npDef) -> None:
         """
         Advance the system by a time step dt as if there were no obstacles.
         This function should be called after determining the next collision time,
@@ -508,15 +543,15 @@ class Table():
         """
         for disk in self.disks:
             if disk.velocity_norm() < self.eps_tolerance:
-                disk.velocity = np.zeros(2) # make sure it's exactly zero
+                disk.velocity = npZeros(2) # make sure it's exactly zero
                 continue
             x, y, vx, vy = self.particle_position(disk.center, disk.velocity, dt, self.collision_engine.mu, self.collision_engine.g)
             new_position = (x, y)
             new_velocity = (vx, vy)
-            disk.center = np.array(new_position)
-            disk.velocity = np.array(new_velocity)
+            disk.center = npArray(new_position)
+            disk.velocity = npArray(new_velocity)
 
-    def evolve(self):
+    def evolve(self) -> None:
         """
         Evolve the system: 
         1. Compute all collisions
@@ -538,12 +573,11 @@ class Table():
             collisions = self.compute_collisions()
 
             # Find the minimum collision time
-            min_time = min(collision['time'] for collision in collisions)
+            min_time = np.min(npArray([collision['time'] for collision in collisions]))
 
-            if min_time == float('inf'):
+            if min_time == np.inf:
                 # No more collisions will occur, evolve the system until all disks stop
-                self.advance_system_dt(1000.0)  # arbitrary large time to ensure all disks stop
-                # raise RuntimeError("No finite collision times detected, not implemented to evolve indefinitely yet.")
+                self.advance_system_dt(npDef(1000.0))  # arbitrary large time to ensure all disks stop
                 break
 
             # Advance the system by the minimum collision time (modifies self.disks in place !!)
@@ -560,6 +594,7 @@ class Table():
             print(f"System energy: {energy[-1]}")
         
         print("All disks are stationary now.")
+        return
 
     def plot(self):
         """
@@ -627,14 +662,23 @@ def game_2():
     """
     Problem for this case. What is going on?? numerical instability??
     """
-    table = Table(width=10.0, height=5.0)
-    disk1 = Disk(radius=0.2, position=(-1.0, 0.0), velocity=(3.5355339059327378, 3.0355339059327373), mass=1.0)
-    disk2 = Disk(radius=0.2, position=(0.0, 1.0), velocity=(0.0, 0.5), mass=1.0)
+    table = Table(width=npDef(10.0), height=npDef(5.0))
+    disk1 = Disk(radius=npDef(0.2), 
+                 position=(npDef(-1.0), npDef(0.0)), 
+                 velocity=(npDef(3.5355339059327378), npDef(3.0355339059327373)), 
+                 mass=npDef(1.0))
+    disk2 = Disk(radius=npDef(0.2), 
+                 position=(npDef(0.0), npDef(1.0)), 
+                 velocity=(npDef(0.0), npDef(0.5)), 
+                 mass=npDef(1.0))
     table.add_disk(disk1)
     table.add_disk(disk2)
+    
     table.plot()
-    table.kick_disk(0, power=0, angle=0)
+    table.kick_disk(int(0),
+                    power=npDef(0.0), 
+                    angle=npDef(0.0))
     table.plot()
 
 if __name__ == "__main__":
-    game_2()
+    game_1()
