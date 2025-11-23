@@ -1,5 +1,4 @@
 import numpy as np
-# import math
 from typing import List, Tuple, Union
 import matplotlib.pyplot as plt
 from matplotlib.patches import Circle, Rectangle
@@ -7,6 +6,8 @@ from matplotlib.patches import Circle, Rectangle
 npDef = np.longdouble
 npDef_linalg = np.float64
 epsTol = npDef(1e-12)
+
+# helper functions for numpy arrays with default dtype npDef
 def npArray(*args, **kwargs):
     return np.array(*args, dtype=npDef, **kwargs)
 
@@ -154,7 +155,7 @@ class CollisionEngine():
         if s_target <= 0:                    # B is at or behind A in motion direction
             return np.inf if s_target < npDef(0.0) else npDef(0.0)
         a = mu * g
-        if a <= npDef(0.0):                           # no deceleration
+        if a <= npDef(0.0):                           # no deceleration, reaching B is guaranteed
             return s_target / v0
         disc = v0*v0 - npDef(2.0)*a*s_target
         if disc >= npDef(0.0):                        # can reach B
@@ -203,74 +204,83 @@ class CollisionEngine():
             return np.inf
 
     # functions for collision disk - disk
-    def intersect_line_circle(self, 
-                              line: np.ndarray,
-                              circumference: np.ndarray) -> List[Tuple[npDef, npDef]]:
-        a, b, c = line
-        xc, yc, r = circumference
-        if a == b == 0: return []  # Invalid line
-        if b != 0:
-            # Express y in terms of x: y = (-a*x - c)/b
-            def y(x): return (-a*x - c)/b
-            A = a**2/b**2 + npDef(1.0)
-            B = npDef(2.0)*a*c/b**2 + npDef(2.0)*a*yc/b - npDef(2.0)*xc
-            C = c**2/b**2 + npDef(2.0)*c*yc/b + xc**2 + yc**2 - r**2
-            D = B**2 - npDef(4.0)*A*C
-            if D < 0: return []
-            x1 = (-B - np.sqrt(D)) / (npDef(2.0)*A)
-            x2 = (-B + np.sqrt(D)) / (npDef(2.0)*A)
-            return [(x1, y(x1))] if D == npDef(0.0) else [(x1, y(x1)), (x2, y(x2))]
-        else:
-            # Vertical line: x = -c/a
-            x = -c/a
-            D = r**2 - (x - xc)**2
-            if D < npDef(0.0): return []
-            y1 = yc - np.sqrt(D)
-            y2 = yc + np.sqrt(D)
-            return [(x, y1)] if D == npDef(0.0) else [(x, y1), (x, y2)]
-
-    def collision_disk_disk(self, 
-                            diskA: Disk, 
-                            diskB: Disk) -> npDef:
-        """
-        This function computes the length and the time of collision for
-            two disks with given trajectories.
-        It handles the case in which diskB is stationary or moving.
-        """
-        assert diskA is not diskB, "collision_disk_disk: diskA and diskB must be different disks"
-        assert diskA.velocity_norm() > self.eps_tol, "collision_disk_disk: diskA must be moving"
-
-        # create local copies to avoid modifying the original disks
-        diskA = Disk(radius=diskA.radius, position=diskA.center.copy(), velocity=diskA.velocity.copy(), mass=diskA.mass)
-        diskB = Disk(radius=diskB.radius, position=diskB.center.copy(), velocity=diskB.velocity.copy(), mass=diskB.mass)
-
-        # if both disks are moving, we change the reference frame to make diskB stationary
-        # and we modify the velocity of diskA accordingly
-        if diskB.velocity_norm() > self.eps_tol:
-            V_rel = diskA.velocity - diskB.velocity
-            if np.linalg.norm(V_rel) < self.eps_tol:
-                return np.inf # no relative motion, no collision
-            diskA.velocity = V_rel
-            diskB.velocity = npZeros(2) # make sure it's exactly zero
+    def get_coefficients(self, xA, yA, xB, yB, rA, rB, vAx, vAy, vBx, vBy, a):
+        # Function written with sympy code generator, converted to numpy.
+        # It computes the coefficients of the quartic polynomial whose roots are the collision times.
+        # Trigonometric setup (mapped from sympy atan2 to numpy arctan2)
         
-        # diskB is stationary
-        A = diskA.center
-        V = diskA.velocity
-        trajectory_line_diskA = npArray([-V[1], V[0], V[1]*A[0] - V[0]*A[1]])
+        # Note: We need to ensure inputs are floats or arrays
+        assert isinstance(xA, (float, npDef)) and isinstance(yA, (float, npDef))
+        assert isinstance(xB, (float, npDef)) and isinstance(yB, (float, npDef))
+        assert isinstance(rA, (float, npDef)) and isinstance(rB, (float, npDef))
+        assert isinstance(vAx, (float, npDef)) and isinstance(vAy, (float, npDef))
+        assert isinstance(vBx, (float, npDef)) and isinstance(vBy, (float, npDef))
+        assert isinstance(a, (float, npDef))
 
-        circumference_diskB = (diskB.center[0], diskB.center[1], (diskA.radius + diskB.radius))
-        intersection_points = self.intersect_line_circle(trajectory_line_diskA, circumference_diskB)
-        if not intersection_points:
-            return np.inf  # No intersection, no collision
-        # Choose the intersection point closest to A
-        B = min(intersection_points, key=lambda P: np.linalg.norm(npArray(P) - A))
-        try:
-            t = self.travel_with_friction(A, B, V, self.mu, self.g)
-            if isinstance(t, tuple) or t <= self.eps_tol:
-                return np.inf # stops before reaching the other disk
-            return t
-        except:
-            B_prime, t = self.travel_with_friction_no_solution(A, B, V, self.mu, self.g)
+        # Optimized Intermediate Variables
+        x0 = vAx**2
+        x1 = vAy**2
+        x2 = x0 + x1
+        x3 = a**2
+        x4 = 0.25*x3
+        x5 = x4/x2
+        x6 = vBx**2
+        x7 = vBy**2
+        x8 = x6 + x7
+        x9 = x4/x8
+        x10 = 1/np.sqrt(x2)
+        x11 = 1/np.sqrt(x8)
+        x12 = 0.5*x10*x11*x3
+        x13 = 1.0*a
+        x14 = x10*x13
+        x15 = x11*x13
+        x16 = 2*vAx
+        x17 = 2*vAy
+        x18 = vAx*x14
+        x19 = vAy*x14
+        x20 = vBx*x15
+        x21 = vBy*x15
+        x22 = 2*vBx
+        x23 = 2*vBy
+
+        # Final Coefficients (highest power to lowest)
+        # coeffs = [c4, c3, c2, c1, c0]
+        coeffs = npArray([
+            -vAx*vBx*x12 - vAy*vBy*x12 + x0*x5 + x1*x5 + x6*x9 + x7*x9,
+            1.0*a*vAx*vBx*x10 + 1.0*a*vAx*vBx*x11 + 1.0*a*vAy*vBy*x10 + 1.0*a*vAy*vBy*x11 - x0*x14 - x1*x14 - x15*x6 - x15*x7,
+            -vBx*x16 - vBy*x17 - x18*xA + x18*xB - x19*yA + x19*yB + x2 + x20*xA - x20*xB + x21*yA - x21*yB + x8,
+            x16*xA - x16*xB + x17*yA - x17*yB - x22*xA + x22*xB - x23*yA + x23*yB,
+            -rA**2 - 2*rA*rB - rB**2 + xA**2 - 2*xA*xB + xB**2 + yA**2 - 2*yA*yB + yB**2,
+        ])
+        return coeffs
+
+    def collision_disk_disk(
+        self,
+        diskA: Disk,
+        diskB: Disk
+    ) -> npDef:
+        xA, yA = diskA.center
+        xB, yB = diskB.center
+        rA = diskA.radius
+        rB = diskB.radius
+        vAx, vAy = diskA.velocity
+        vBx, vBy = diskB.velocity
+        a = self.mu * self.g
+        
+        numeric_coeffs = self.get_coefficients(xA, yA, xB, yB, rA, rB, vAx, vAy, vBx, vBy, a)
+        # Now solve the polynomial using numpy's roots function
+        roots = np.roots(numeric_coeffs.astype(npDef_linalg)).astype(npDef)
+        
+        # extract only real roots (imag part nearly zero)
+        real_roots = npArray([r.real for r in roots if abs(r.imag) < 1e-8])
+
+        # filter only positive roots
+        positive_roots = npArray([r for r in real_roots if r > self.eps_tol])
+
+        # take the minimum positive root as collision time that is still larger than eps_tol
+        if positive_roots.size > 0:
+            return np.min(positive_roots)
+        else:
             return np.inf
 
     # function to resolve collisions
@@ -617,17 +627,17 @@ class Table():
             ax.text(disk.center[0], disk.center[1], str(i), ha='center', va='center',
                     color='white', fontsize=9, fontweight='bold')
             # Draw velocity vector
-            ax.arrow(disk.center[0], disk.center[1], disk.velocity[0], disk.velocity[1],
+            ax.arrow(disk.center[0], disk.center[1], disk.velocity[0]/10, disk.velocity[1]/10,
                     head_width=0.1, head_length=0.1, fc='red', ec='red')
 
         ax.set_xlim(self.left - 0.1, self.right + 0.1)
         ax.set_ylim(self.bottom - 0.1, self.top + 0.1)
         ax.set_aspect('equal', adjustable='box')
 
-        # plt.show(block=False)
-        plt.pause(2)  # Pause to allow the plot to update
-        plt.clf()  # Clear the figure for the next plot
-        plt.close()
+        plt.show(block=False)
+        # plt.pause(2)  # Pause to allow the plot to update
+        # plt.clf()  # Clear the figure for the next plot
+        # plt.close()
 
 def game_1():
     """
@@ -657,7 +667,6 @@ def game_1():
 
     table.plot()
 
-
 def game_2():
     """
     Problem for this case. What is going on?? numerical instability??
@@ -680,5 +689,34 @@ def game_2():
                     angle=npDef(0.0))
     table.plot()
 
+def game_3():
+    """
+    Problem here: two collisions happen at the same time if we start from symmetrical configuration
+    """
+    table = Table(width=npDef(10.0), height=npDef(5.0))
+    disk1 = Disk(
+        radius=npDef(0.2), 
+        position=(npDef(-1.0), npDef(0.05)), 
+        velocity=(npDef(5.0), npDef(0.0)),
+        mass=npDef(1.0)
+    )
+    disk2 = Disk(
+        radius=npDef(0.2), 
+        position=(npDef(1.0), npDef(-0.05)), 
+        velocity=(npDef(-5.0), npDef(0.0)), 
+        mass=npDef(1.0)
+    )
+    table.add_disk(disk1)
+    table.add_disk(disk2)
+
+    table.plot()
+
+    table.kick_disk(int(0),
+                    power=npDef(0.0), 
+                    angle=npDef(0.0))
+    table.plot()
+
 if __name__ == "__main__":
-    game_1()
+    # game_1()
+    game_2()
+    # game_3()
