@@ -2,7 +2,6 @@
 #define COLLISION_ENGINE_H
 
 #include "disk.h"
-#include <utility>
 #include <vector>
 #include <map>
 #include <array>
@@ -11,7 +10,17 @@
 #include <limits>
 #include <cmath>
 #include <algorithm>
-#include <iostream> // Added for print debugging
+#include <iostream>
+#include <complex>
+
+// Eigen Libraries for Polynomial Solving
+// We suppress warnings because Eigen can be noisy with -Wextra
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wextra"
+#pragma GCC diagnostic ignored "-Wpedantic"
+#include <Eigen/Dense>
+#include <unsupported/Eigen/Polynomials>
+#pragma GCC diagnostic pop
 
 // --- Collision Record Structure ---
 template <typename T>
@@ -20,10 +29,6 @@ struct CollisionRecord {
     std::size_t disk_index;
     std::optional<std::size_t> other_disk_index;
     std::optional<std::string> wall_name;
-    // Constructor
-    CollisionRecord(T t, const std::size_t d_idx, const std::optional<std::size_t> od_idx = std::nullopt,
-                    std::optional<std::string> w_name = std::nullopt)
-        : time(t), disk_index(d_idx), other_disk_index(od_idx), wall_name(std::move(w_name)) {}
 };
 
 class CollisionEngine {
@@ -47,6 +52,58 @@ public:
         T det = a1 * b2 - a2 * b1;
         if (std::abs(det) < eps_tol) return std::nullopt;
         return std::make_pair((c1 * b2 - b1 * c2) / det, (a1 * c2 - c1 * a2) / det);
+    }
+
+    // --- Polynomial Solver (The "Heavy Lifting") ---
+
+    // Solves c[0]*x^4 + ... + c[4] = 0 for real positive roots <= max_t
+    template <typename T>
+    std::vector<T> solve_quartic_positive_roots(const std::array<T, 5>& coeffs_high_to_low, T max_t) {
+        // Convert to Eigen format (Low-to-High power)
+        Eigen::Matrix<T, 5, 1> poly_coeffs;
+        for (int i = 0; i < 5; ++i) {
+            poly_coeffs[i] = coeffs_high_to_low[4 - i];
+        }
+
+        Eigen::PolynomialSolver<T, Eigen::Dynamic> solver;
+        solver.compute(poly_coeffs);
+
+        const auto& roots = solver.roots();
+        std::vector<T> valid_roots;
+
+        // Tolerance for imaginary parts and time boundaries
+        // We use a slightly looser tolerance for root finding to catch edge cases
+        T root_eps = static_cast<T>(1e-9);
+
+        for (int i = 0; i < roots.size(); ++i) {
+            if (std::abs(roots[i].imag()) < root_eps) {
+                T r_real = roots[i].real();
+                if (r_real >= -root_eps && r_real <= max_t + root_eps) {
+                    valid_roots.push_back(std::max(T{0.0}, r_real));
+                }
+            }
+        }
+        std::sort(valid_roots.begin(), valid_roots.end());
+        return valid_roots;
+    }
+
+    // Symbolic Coefficients Generator (Translated from Python)
+    template <typename T>
+    std::array<T, 5> get_collision_coeffs_fast(
+        T x0A, T y0A, T vxA, T vyA, T axA, T ayA,
+        T x0B, T y0B, T vxB, T vyB, T axB, T ayB,
+        T rA, T rB) {
+
+        T x0 = 1.0*axA; T x1 = 1.0*axB; T x2 = 1.0*ayA; T x3 = 1.0*ayB;
+        T x4 = 2.0*vxA; T x5 = 2.0*vyA; T x6 = 2.0*vxB; T x7 = 2.0*vyB;
+
+        return {
+            0.25*axA*axA - 0.5*axA*axB + 0.25*axB*axB + 0.25*ayA*ayA - 0.5*ayA*ayB + 0.25*ayB*ayB,
+            vxA*x0 - vxA*x1 - vxB*x0 + vxB*x1 + vyA*x2 - vyA*x3 - vyB*x2 + vyB*x3,
+            1.0*vxA*vxA + 1.0*vxB*vxB - vxB*x4 + 1.0*vyA*vyA + 1.0*vyB*vyB - vyB*x5 + x0*x0A - x0*x0B - x0A*x1 + x0B*x1 + x2*y0A - x2*y0B - x3*y0A + x3*y0B,
+            x0A*x4 - x0A*x6 - x0B*x4 + x0B*x6 + x5*y0A - x5*y0B - x7*y0A + x7*y0B,
+            -1.0*rA*rA - 2.0*rA*rB - 1.0*rB*rB + 1.0*x0A*x0A - 2.0*x0A*x0B + 1.0*x0B*x0B + 1.0*y0A*y0A - 2.0*y0A*y0B + 1.0*y0B*y0B
+        };
     }
 
     // --- Core Physics Logic ---
@@ -130,9 +187,87 @@ public:
         return min_time;
     }
 
-    // TODO: Implement this
+    // --- Disk-Disk Collision ---
     template <typename T>
-    T collision_disk_disk(const Disk<T>& /*d1*/, const Disk<T>& /*d2*/) {
+    T collision_disk_disk(const Disk<T>& d1, const Disk<T>& d2) {
+        // Internal state struct to mimic Python's mutable state dictionary
+        struct State {
+            T x, y, vx, vy;
+        };
+
+        State sA = {d1.center.x, d1.center.y, d1.velocity.x, d1.velocity.y};
+        State sB = {d2.center.x, d2.center.y, d2.velocity.x, d2.velocity.y};
+
+        T friction_a = static_cast<T>(mu * g);
+        T current_time = 0.0;
+        int max_iterations = 3;
+
+        for (int iter = 0; iter < max_iterations; ++iter) {
+            // A. Calculate Stop Times
+            T vA_mag = std::hypot(sA.vx, sA.vy);
+            T vB_mag = std::hypot(sB.vx, sB.vy);
+
+            T t_stop_A = (vA_mag > 1e-9) ? vA_mag / friction_a : 0.0;
+            T t_stop_B = (vB_mag > 1e-9) ? vB_mag / friction_a : 0.0;
+
+            if (t_stop_A == 0 && t_stop_B == 0) return std::numeric_limits<T>::infinity();
+
+            T max_valid_t = 0.0;
+            if (t_stop_A > 1e-9 && t_stop_B > 1e-9) max_valid_t = std::min(t_stop_A, t_stop_B);
+            else if (t_stop_A > 1e-9) max_valid_t = t_stop_A;
+            else if (t_stop_B > 1e-9) max_valid_t = t_stop_B;
+
+            // B. Solve Polynomial
+            T axA = 0, ayA = 0, axB = 0, ayB = 0;
+
+            if (vA_mag > 1e-9) {
+                axA = -friction_a * sA.vx / vA_mag;
+                ayA = -friction_a * sA.vy / vA_mag;
+            }
+            if (vB_mag > 1e-9) {
+                axB = -friction_a * sB.vx / vB_mag;
+                ayB = -friction_a * sB.vy / vB_mag;
+            }
+
+            auto coeffs = get_collision_coeffs_fast(
+                sA.x, sA.y, sA.vx, sA.vy, axA, ayA,
+                sB.x, sB.y, sB.vx, sB.vy, axB, ayB,
+                d1.radius, d2.radius
+            );
+
+            auto valid_roots = solve_quartic_positive_roots(coeffs, max_valid_t);
+
+            // Filter out tiny roots (already colliding or numerical noise)
+            for (T r : valid_roots) {
+                if (r > eps_tol) {
+                    return current_time + r;
+                }
+            }
+
+            // C. Advance Simulation
+            T dt = max_valid_t;
+            current_time += dt;
+
+            // Helper to update one disk state
+            auto update_disk = [&](State& s, T ax, T ay, T t_stop) {
+                T v_mag = std::hypot(s.vx, s.vy);
+                if (v_mag > 1e-9) {
+                    s.x += s.vx * dt + 0.5 * ax * dt * dt;
+                    s.y += s.vy * dt + 0.5 * ay * dt * dt;
+
+                    if (std::abs(t_stop - dt) < 1e-7) {
+                        s.vx = 0.0; s.vy = 0.0;
+                    } else {
+                        s.vx += ax * dt;
+                        s.vy += ay * dt;
+                    }
+                }
+            };
+
+            update_disk(sA, axA, ayA, t_stop_A);
+            update_disk(sB, axB, ayB, t_stop_B);
+        }
+
         return std::numeric_limits<T>::infinity();
     }
 
@@ -147,14 +282,14 @@ public:
 
         std::cout << "Resolving collisions...\n";
 
-        // 1. Find the minimum collision time
+        // Find the minimum collision time
         auto min_it = std::min_element(events.begin(), events.end(),
             [](const auto& a, const auto& b) { return a.time < b.time; });
         T min_time = min_it->time;
 
         std::cout << "Minimum collision time: " << min_time << "\n";
 
-        // 2. Identify all events happening at min_time (within tolerance)
+        // Identify all events happening at min_time (within tolerance)
         int resolved_count = 0;
         for (const auto& event : events) {
             if (std::abs(event.time - min_time) > eps_tol) continue;
@@ -165,28 +300,14 @@ public:
             // --- Disk-Wall Collision ---
             if (event.wall_name) {
                 std::string w_name = *event.wall_name;
-                std::cout << "Disk-Wall collision between disk at (" << diskA.center.x << ","
-                          << diskA.center.y << ") and wall '" << w_name << "'\n";
-
+                std::cout << "Disk-Wall collision: Disk " << event.disk_index << " & Wall " << w_name << std::endl;
                 const auto& line = wall_lines.at(w_name);
                 auto [a, b, c] = line;
 
                 // Normal vector (a, b) normalized
                 Vec2<T> normal{a, b};
-                T n_mag = normal.norm();
-                normal = normal * (1.0 / n_mag); // normalize
-
-                // Reflect velocity: v_new = v_old - 2 * (v_old . n) * n
+                normal = normal * (1.0 / normal.norm());
                 T v_dot_n = dot(diskA.velocity, normal);
-
-                // Only reflect if moving INTO the wall (v . n < 0 if normal points out)
-                // Note: Our walls point INTO the table?
-                // Left: 1x= -5 -> 1x + 5 = 0. Normal (1,0) points Right (Into table). Correct.
-                // Right: 1x = 5 -> 1x - 5 = 0. Normal (1,0) points Right (Out of table).
-                // Wait, if normal points out, we need to check sign.
-                // Simple reflection applies regardless of direction for infinite lines,
-                // but for stability we often check. Standard reflection formula works unconditionally.
-
                 diskA.velocity = diskA.velocity - (normal * (2.0 * v_dot_n));
 
                 std::cout << "Updated velocity of disk: (" << diskA.velocity.x << ", "
@@ -195,20 +316,11 @@ public:
             // --- Disk-Disk Collision ---
             else if (event.other_disk_index) {
                 Disk<T>& diskB = disks[*event.other_disk_index];
-
-                // Avoid double processing (A-B and B-A are separate events in list?)
-                // Your current compute_collisions adds {i, j}. It does NOT add {j, i}.
-                // So we are safe processing every event we find.
-
-                std::cout << "Disk-Disk collision between disks at (" << diskA.center.x
-                          << "," << diskA.center.y << ") and (" << diskB.center.x
-                          << "," << diskB.center.y << ")\n";
+                std::cout << "Disk-Disk collision: Disk " << event.disk_index << " & Disk " << *event.other_disk_index << "\n";
 
                 Vec2<T> normal = diskB.center - diskA.center;
                 T dist = normal.norm();
-                normal = normal * (1.0 / dist); // normalize
-
-                // Tangent is (-ny, nx)
+                normal = normal * (1.0 / dist);
                 Vec2<T> tangent{-normal.y, normal.x};
 
                 T vA_n = dot(diskA.velocity, normal);
