@@ -12,6 +12,7 @@
 #include <optional>  // for std::optional
 #include <limits>    // for infinity
 #include <algorithm> // for std::min_element
+#include <iomanip>
 #include "disk.h"
 #include "collision_engine.h"
 
@@ -80,11 +81,11 @@ struct Table {
         disks[disk_index].velocity.x += max_velocity * power * std::cos(angle_rad);
         disks[disk_index].velocity.y += max_velocity * power * std::sin(angle_rad);
 
-        std::cout << "disk velocity after kicking "
-                  << disks[disk_index].velocity.x << ", "
-                  << disks[disk_index].velocity.y << std::endl;
-
-        std::cout << "evolving system " << std::endl;
+        // std::cout << "disk velocity after kicking "
+        //           << disks[disk_index].velocity.x << ", "
+        //           << disks[disk_index].velocity.y << std::endl;
+        //
+        // std::cout << "evolving system " << std::endl;
 
         evolve();
 
@@ -142,16 +143,21 @@ struct Table {
         }
     }
 
+
+
     void evolve() {
         std::vector<T> energy;
         energy.push_back(system_energy());
 
         std::size_t step = 0;
 
+        // print system status at the beginning of the evolve process
+        _print_system_status(energy, 0);
+
         while (!stationary_status()) {
 
             energy.push_back(system_energy());
-            std::cout << "step" << step << ", sys energy = " << energy.back() << std::endl;
+            // std::cout << "step" << step << ", sys energy = " << energy.back() << std::endl;
 
             auto collisions = compute_collisions();
             T min_time = std::numeric_limits<T>::infinity();
@@ -174,13 +180,15 @@ struct Table {
 
             if (min_time == std::numeric_limits<T>::infinity()) {
                 advance_system_dt(1000.0);
+                _print_system_status(energy, step + 1);
                 break;
             }
 
             advance_system_dt(min_time);
             collision_engine.resolve_collisions(collisions, disks, wall_lines);
 
-            // break; // Temporary safety break
+            _print_system_status(energy, step + 1);
+
             step++;
         }
 
@@ -227,6 +235,19 @@ private:
 
         return {final_pos, final_vel};
     }
+
+    void _print_system_status(const std::vector<T>& energy, const size_t step) const {
+        std::cout << std::scientific << std::setprecision(13);
+        std::cout << "\nglobal_status = {" << "\n";
+        std::cout << "\t'step': " << step << ",\n";
+        std::cout << "\t'energy': " << energy.back() << ",\n";
+        for (size_t i = 0; i < disks.size(); ++i) {
+            std::cout << "\t'disk_" << i << "_pos': [" << disks[i].center.x << ", " << disks[i].center.y << "], " << "\n";
+            std::cout << "\t'disk_" << i << "_vel': [" << disks[i].velocity.x << ", " << disks[i].velocity.y << "], " << "\n";
+        }
+        std::cout << "}" << std::endl;
+    }
+
 };
 
 #endif // TABLE_H
