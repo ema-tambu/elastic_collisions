@@ -1,3 +1,7 @@
 .idea/
 Eigen/
 unsupported/
+build/
+c++_development/
+python_development/
+*.gif

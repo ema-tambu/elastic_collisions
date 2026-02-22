@@ -5,19 +5,18 @@ project(elastic_collisions)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-add_executable(elastic_collisions
-        main.cpp
-        table.h
-        disk.h
-        collision_engine.h
-)
+# 1. Find the pybind11 package
+find_package(pybind11 REQUIRED)
+
+# 2. Create the Python module (This is our ONLY target now!)
+pybind11_add_module(billiard_sim bindings.cpp)
 
 # INCLUDE DIRECTORIES
-target_include_directories(elastic_collisions PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(billiard_sim PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 # COMPILER WARNINGS
 if(MSVC)
-    target_compile_options(elastic_collisions PRIVATE /W4)
+    target_compile_options(billiard_sim PRIVATE /W4)
 else()
-    target_compile_options(elastic_collisions PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(billiard_sim PRIVATE -Wall -Wextra -Wpedantic)
 endif()

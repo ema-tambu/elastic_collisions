@@ -65,10 +65,15 @@ public:
             poly_coeffs[i] = coeffs_high_to_low[4 - i];
         }
 
+        auto valid_coeffs = clean_and_truncate_polynomial(poly_coeffs);
+        if (valid_coeffs.size() == 0) {
+            return {}; // No valid roots or invalid polynomial
+        }
+        // Now Eigen will solve it as a 4th, 3rd, 2nd, or 1st order safely!
         Eigen::PolynomialSolver<T, Eigen::Dynamic> solver;
-        solver.compute(poly_coeffs);
+        solver.compute(valid_coeffs);
+        const auto roots = solver.roots();
 
-        const auto& roots = solver.roots();
         std::vector<T> valid_roots;
 
         // Tolerance for imaginary parts and time boundaries
@@ -349,6 +354,32 @@ public:
         if (resolved_count == 0) {
             std::cout << "Warning: No collisions resolved (mismatch in time?)\n";
         }
+    }
+
+private:
+    template <typename T>
+    Eigen::Matrix<T, Eigen::Dynamic, 1> clean_and_truncate_polynomial(
+    const Eigen::Matrix<T, 5, 1>& coeffs,
+    T epsilon = static_cast<T>(1e-8))
+    {
+        // 1. Check for NaNs or Infs
+        if (!coeffs.allFinite()) {
+            return Eigen::Matrix<T, 0, 1>(); // Return empty
+        }
+
+        // 2. Find the actual highest degree by stripping trailing near-zeros
+        int effective_degree = 4;
+        while (effective_degree > 0 && std::abs(coeffs[effective_degree]) <= epsilon) {
+            effective_degree--;
+        }
+
+        // 3. If only the constant term remains (Degree 0), there are no valid roots
+        if (effective_degree == 0) {
+            return Eigen::Matrix<T, 0, 1>(); // Return empty
+        }
+
+        // 4. Return the truncated vector. Eigen will now see it as the correct degree.
+        return coeffs.head(effective_degree + 1);
     }
 };
 

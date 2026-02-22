@@ -16,6 +16,21 @@
 #include "disk.h"
 #include "collision_engine.h"
 
+
+// Structure to hold a single disk's data at a specific moment
+struct DiskState {
+    std::vector<double> pos;
+    std::vector<double> vel;
+};
+
+// Structure to hold the entire table's state at a single step
+struct StepState {
+    int step;
+    double energy;
+    std::vector<DiskState> disks;
+};
+
+
 template <std::floating_point T = Real>
 struct Table {
     T width{10.0};
@@ -68,7 +83,8 @@ struct Table {
             });
     }
 
-    void kick_disk(size_t disk_index, T power, T angle_deg) {
+    // void kick_disk(size_t disk_index, T power, T angle_deg) {
+    std::vector<StepState> kick_disk(size_t disk_index, T power, T angle_deg) {
         if (disk_index >= disks.size()) {
             throw std::out_of_range("Disk index out of range.");
         }
@@ -87,8 +103,7 @@ struct Table {
         //
         // std::cout << "evolving system " << std::endl;
 
-        evolve();
-
+        return evolve();
     }
 
     [[nodiscard]] std::vector<CollisionRecord<T>> compute_collisions() {
@@ -143,16 +158,18 @@ struct Table {
         }
     }
 
+    std::vector<StepState> evolve() {
 
+        std::vector<StepState> history; // To store the state of the system at each step
 
-    void evolve() {
         std::vector<T> energy;
         energy.push_back(system_energy());
 
         std::size_t step = 0;
 
         // print system status at the beginning of the evolve process
-        _print_system_status(energy, 0);
+        // _print_system_status(energy, 0);
+        _save_system_status(history, energy, 0);
 
         while (!stationary_status()) {
 
@@ -180,19 +197,23 @@ struct Table {
 
             if (min_time == std::numeric_limits<T>::infinity()) {
                 advance_system_dt(1000.0);
-                _print_system_status(energy, step + 1);
+                // _print_system_status(energy, step + 1);
+                    _save_system_status(history, energy, step + 1);
                 break;
             }
 
             advance_system_dt(min_time);
             collision_engine.resolve_collisions(collisions, disks, wall_lines);
 
-            _print_system_status(energy, step + 1);
+            // _print_system_status(energy, step + 1);
+            _save_system_status(history, energy, step + 1);
 
             step++;
         }
 
         std::cout << "All disks are stationary now.\n";
+
+        return history;
     }
 
 private:
@@ -236,7 +257,7 @@ private:
         return {final_pos, final_vel};
     }
 
-    void _print_system_status(const std::vector<T>& energy, const size_t step) const {
+    void _save_system_status(auto& history, const std::vector<T>& energy, const size_t step) const {
         std::cout << std::scientific << std::setprecision(13);
         std::cout << "\nglobal_status = {" << "\n";
         std::cout << "\t'step': " << step << ",\n";
@@ -246,6 +267,17 @@ private:
             std::cout << "\t'disk_" << i << "_vel': [" << disks[i].velocity.x << ", " << disks[i].velocity.y << "], " << "\n";
         }
         std::cout << "}" << std::endl;
+
+        StepState current_state;
+        current_state.step = step;
+        current_state.energy = energy.back();
+        for (const auto& disk : disks) {
+            DiskState disk_state;
+            disk_state.pos = {disk.center.x, disk.center.y};
+            disk_state.vel = {disk.velocity.x, disk.velocity.y};
+            current_state.disks.push_back(disk_state);
+        }
+        history.push_back(current_state);
     }
 
 };
