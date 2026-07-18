@@ -3,6 +3,8 @@
 
 #include <cmath>
 #include <concepts>
+#include <iostream>
+#include <limits>
 
 using Real = double; // Default precision type
 constexpr Real epsTol = 1e-12;
@@ -37,7 +39,7 @@ struct Disk {
 
     // Constructors
     Disk() = default;
-    Disk(T r, Vec2<T> c, Vec2<T> v = {0,0}, T m = 1.0)
+    Disk(T r, Vec2<T> c, Vec2<T> v = {0,0}, T m = 1.0) 
         : radius(r), center(c), velocity(v), mass(m) {}
 
     [[nodiscard]] T velocity_norm() const noexcept {

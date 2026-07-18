@@ -5,3 +5,5 @@ build/
 c++_development/
 python_development/
 *.gif
+.vscode/
+python_experiments/game*/
