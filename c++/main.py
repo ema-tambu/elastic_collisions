@@ -189,10 +189,10 @@ def test4():
 def launch_tests():
 
     # OK
-    # try:
-    #     test_1()
-    # except Exception as e:
-    #     print(f"An error occurred in test_1: {e}")
+    try:
+        test_1()
+    except Exception as e:
+        print(f"An error occurred in test_1: {e}")
     
     # OK
     # try:
@@ -206,10 +206,10 @@ def launch_tests():
     # except Exception as e:
     #     print(f"An error occurred in test_3: {e}")
 
-    try:
-        test4()
-    except Exception as e:
-        print(f"An error occurred in test_4: {e}")
+    # try:
+    #     test4()
+    # except Exception as e:
+    #     print(f"An error occurred in test_4: {e}")
 
 if __name__ == "__main__":
 

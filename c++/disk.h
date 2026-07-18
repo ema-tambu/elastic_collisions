@@ -9,7 +9,7 @@
 using Real = double; // Default precision type
 constexpr Real epsTol = 1e-12;
 
-// Lightweight 2D Vector Struct
+// Helper 2D Vector Struct
 template <std::floating_point T>
 struct Vec2 {
     T x{0.0};
@@ -26,7 +26,7 @@ struct Vec2 {
     friend Vec2 operator+(Vec2 lhs, Vec2 rhs) { return {lhs.x + rhs.x, lhs.y + rhs.y}; }
     friend Vec2 operator-(Vec2 lhs, Vec2 rhs) { return {lhs.x - rhs.x, lhs.y - rhs.y}; }
     friend Vec2 operator*(Vec2 v, T s) { return {v.x * s, v.y * s}; }
-    friend Vec2 operator-(Vec2 v) { return {-v.x, -v.y}; } // Unary minus
+    friend Vec2 operator-(Vec2 v) { return {-v.x, -v.y}; } // change sign
 };
 
 // Disk Class

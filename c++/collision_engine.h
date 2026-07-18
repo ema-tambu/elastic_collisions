@@ -10,7 +10,7 @@
 #include <limits>
 #include <cmath>
 #include <algorithm>
-#include <iostream> // Added for print debugging
+#include <iostream> // print debugging
 
 // --- Collision Record Structure ---
 template <typename T>
@@ -27,6 +27,7 @@ public:
     double g{9.80665};   // Default gravity
     double eps_tol{1e-12};
 
+    // Constructor
     CollisionEngine(double friction = 0.1, double gravity = 9.80665, double tolerance = 1e-12)
         : mu(friction), g(gravity), eps_tol(tolerance) {}
 

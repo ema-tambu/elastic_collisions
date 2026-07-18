@@ -8,9 +8,17 @@ Evolves a system of 2D disks in a plane (2D pool) **with friction**!
 Once compiled, set up the table dimension, the number and initial position of disks and kick one disk to evolve the system.
 
 **warning**
-From a physical point of view, if three disks A-B-C collide at the same time instant (tolerance 1e-12 sec, very rare), the engine will resolve first A-B and then B-C, so it's deterministic but not physically sound.
+From a physical point of view, if three disks A-B-C collide at the same time instant (tolerance 1e-12 sec, very rare), the engine will resolve first A-B and then B-C, so it's deterministic but oversimplifies physics.
+```
+If three bodies collide simultaneously, the conservation laws alone do not uniquely determine the final velocities. There are more unknowns than conservation equations.
+```
 
 ## Compilation instructions
+First, you need to have `pybind11` installed (in a virtual environment if you want to keep things tidy)
+```bash
+conda install -c conda-forge pybind11 -y
+```
+Then you can compile the `C++` code
 ```bash
 rm -rf build
 mkdir build
