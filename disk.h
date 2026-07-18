@@ -2,38 +2,49 @@
 #define DISK_H
 
 #include <cmath>
-#include <stdexcept>
-#include <array>
+#include <concepts>
+#include <iostream>
+#include <limits>
 
-using real = double;
+using Real = double; // Default precision type
+constexpr Real epsTol = 1e-12;
 
-class Disk {
-public:
-    Disk(real x, real y, real radius, real mass, real velocity_x = 0.0, real velocity_y = 0.0)
-        : x(x), y(y), radius(radius), mass(mass), velocity_x(velocity_x), velocity_y(velocity_y) {
-        if (radius <= 0 || mass <= 0) {
-            throw std::invalid_argument("Radius and mass must be positive.");
-        }
+// Lightweight 2D Vector Struct
+template <std::floating_point T>
+struct Vec2 {
+    T x{0.0};
+    T y{0.0};
+
+    // Constructor
+    Vec2(T x_in = 0.0, T y_in = 0.0) : x(x_in), y(y_in) {}
+
+    [[nodiscard]] T norm() const noexcept {
+        return std::hypot(x, y);
     }
-    // Getters
-    real getRadius() const { return radius; }
-    real getMass() const { return mass; }
-    real getVelocityX() const { return velocity_x; }
-    real getVelocityY() const { return velocity_y; }
-    // getter for position, return an array of two elements
-    std::array<real, 2> getPosition() const { return {x, y}; }
-    std::array<real, 2> getVelocity() const { return {velocity_x, velocity_y}; }
-    // getter for angle
-    const real getAngle() const { return std::atan2(velocity_y, velocity_x); }
-    // Setters
-    void setVelocity(const real vx, const real vy) { velocity_x = vx; velocity_y = vy; }
-    void setPosition(const real new_x, const real new_y) { x = new_x; y = new_y; }
 
-private:
-    real x, y;
-    real radius;
-    real mass;
-    real velocity_x, velocity_y;
+    // Operator overloading
+    friend Vec2 operator+(Vec2 lhs, Vec2 rhs) { return {lhs.x + rhs.x, lhs.y + rhs.y}; }
+    friend Vec2 operator-(Vec2 lhs, Vec2 rhs) { return {lhs.x - rhs.x, lhs.y - rhs.y}; }
+    friend Vec2 operator*(Vec2 v, T s) { return {v.x * s, v.y * s}; }
+    friend Vec2 operator-(Vec2 v) { return {-v.x, -v.y}; } // Unary minus
+};
+
+// Disk Class
+template <std::floating_point T = Real>
+struct Disk {
+    T radius{1.0};
+    Vec2<T> center{0.0, 0.0};
+    Vec2<T> velocity{0.0, 0.0};
+    T mass{1.0};
+
+    // Constructors
+    Disk() = default;
+    Disk(T r, Vec2<T> c, Vec2<T> v = {0,0}, T m = 1.0) 
+        : radius(r), center(c), velocity(v), mass(m) {}
+
+    [[nodiscard]] T velocity_norm() const noexcept {
+        return velocity.norm();
+    }
 };
 
 #endif // DISK_H

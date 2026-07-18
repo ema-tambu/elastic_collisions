@@ -1,148 +1,214 @@
 #ifndef TABLE_H
 #define TABLE_H
 
-#include <stdexcept>
 #include <vector>
+#include <map>
+#include <string>
+#include <array>
 #include <cmath>
-#include <limits>
-#include <unordered_map>
+#include <stdexcept>
+#include <numeric>   // for std::accumulate
+#include <numbers>   // for std::numbers::pi
+#include <optional>  // for std::optional
+#include <limits>    // for infinity
+#include <algorithm> // for std::min_element (FIXED)
 #include "disk.h"
-#include "physics_engine.h"
+#include "collision_engine.h"
 
-using real = double;
+template <std::floating_point T = Real>
+struct Table {
+    T width{10.0};
+    T height{5.0};
+    T max_velocity{5.0};
+    T eps_tolerance{epsTol};
 
-class Table {
+    T left = -width / 2.0;
+    T right = width / 2.0;
+    T bottom = -height / 2.0;
+    T top = height / 2.0;
 
-private:
+    std::vector<Disk<T>> disks{};
+    
+    std::map<std::string, std::array<T, 3>> wall_lines;
 
-    // bounding box of the table
-    std::array<real, 4> bounds = {0.0, 1.0, 0.0, 1.0}; // {Xmin, Xmax, Ymin, Ymax}
-    std::vector<Disk> disks;    // disks on the table
+    CollisionEngine collision_engine{};
 
-    // physics engine
-    PhysicsEngine engine;
+    // Constructor: Initializes dimensions and updates the wall map
+    Table(T w = 10.0, T h = 5.0) : width(w), height(h) {
+        left = -width / 2.0;
+        right = width / 2.0;
+        bottom = -height / 2.0;
+        top = height / 2.0;
 
-    // helper structure to hold frame data for history
-    struct Frame {
-        // positions of the disks and time are sufficient for rendering
-        real time;
-        std::vector<std::array<real, 2>> positions; // positions of all disks at this time
-        Frame(real time, std::vector<Disk> disks) : time(time) {
-            for (const auto& d : disks) {
-                positions.push_back(d.getPosition());
-            }
-        }
-    };  // end of helper struct Frame
-
-public:
-    // constructor
-    Table(const std::array<real, 4> bounds = {0.0, 1.0, 0.0, 1.0},
-          const real friction_coefficient = 0.1) : 
-          bounds(bounds),
-          engine(friction_coefficient)
-    {
-        auto [Xmin, Xmax, Ymin, Ymax] = bounds;
-        if (Xmin >= Xmax || Ymin >= Ymax) {
-            throw std::invalid_argument("Invalid table dimensions.");
-        }
+        wall_lines = {
+            {"top",    {0.0, 1.0, -top}},
+            {"bottom", {0.0, 1.0, -bottom}},
+            {"left",   {1.0, 0.0, -left}},
+            {"right",  {1.0, 0.0, -right}}
+        };
     }
 
-    // this function becomes private after testing - we specify a set of disks at construction
-    void addDisk(const Disk& disk) {
-        auto [x, y] = disk.getPosition();
-        real r = disk.getRadius();
-        // Check if disk is within table bounds
-        auto [Xmin, Xmax, Ymin, Ymax] = bounds;
-        if (x - r < Xmin || x + r > Xmax || y - r < Ymin || y + r > Ymax) {
-            throw std::invalid_argument("Disk is out of table bounds.");
-        }
-        // Check for overlap with existing disks
-        for (const auto& d : disks) {
-            auto [dx, dy] = d.getPosition();
-            real distance = std::sqrt((x - dx) * (x - dx) + (y - dy) * (y - dy));
-            if (distance < r + d.getRadius()) {
-                throw std::invalid_argument("Disk overlaps with an existing disk.");
-            }
-        }
-        // checks pass, add the disk
+    void add_disk(const Disk<T>& disk) {
         disks.push_back(disk);
     }
 
-    // checks end of system evolution
-    bool stationary_status() const {
-        for (const auto& d : disks) {
-            if (std::abs(d.getVelocityX()) > std::numeric_limits<real>::epsilon() ||
-                std::abs(d.getVelocityY()) > std::numeric_limits<real>::epsilon()) {
-                return false; // At least one disk is moving
+    [[nodiscard]] bool stationary_status() const noexcept {
+        for (const auto& disk : disks) {
+            if (disk.velocity_norm() > eps_tolerance) return false;
+        }
+        return true;
+    }
+
+    [[nodiscard]] T system_energy() const noexcept {
+        return std::accumulate(disks.begin(), disks.end(), T{0.0}, 
+            [](T sum, const Disk<T>& d) {
+                T v = d.velocity_norm();
+                return sum + 0.5 * d.mass * v * v;
+            });
+    }
+
+    void kick_disk(size_t disk_index, T power, T angle_deg) {
+        if (disk_index >= disks.size()) {
+            throw std::out_of_range("Disk index out of range.");
+        }
+        if (power < 0.0 || power > 1.0) {
+            throw std::invalid_argument("Power must be between 0 and 1.");
+        }
+
+        T angle_rad = angle_deg * (std::numbers::pi_v<T> / 180.0);
+        
+        disks[disk_index].velocity.x += max_velocity * power * std::cos(angle_rad);
+        disks[disk_index].velocity.y += max_velocity * power * std::sin(angle_rad);
+        
+        evolve();
+        
+    }
+
+    [[nodiscard]] std::vector<CollisionRecord<T>> compute_collisions() {
+        std::vector<CollisionRecord<T>> events;
+
+        for (size_t i = 0; i < disks.size(); ++i) {
+            if (disks[i].velocity_norm() < eps_tolerance) {
+                disks[i].velocity = {0.0, 0.0};
+            } else {
+                // Wall Collisions
+                for (const auto& [name, line_coeffs] : wall_lines) {
+                    T t = collision_engine.collision_disk_line(disks[i], line_coeffs);
+                    if (t != std::numeric_limits<T>::infinity()) {
+                        events.push_back({t, i, std::nullopt, name});
+                    }
+                }
+            }
+
+            // Disk-Disk Collisions
+            for (size_t j = i + 1; j < disks.size(); ++j) {
+                if (disks[i].velocity_norm() < eps_tolerance && 
+                    disks[j].velocity_norm() < eps_tolerance) {
+                    continue;
+                }
+
+                T t = collision_engine.collision_disk_disk(disks[i], disks[j]);
+                if (t != std::numeric_limits<T>::infinity()) {
+                    events.push_back({t, i, j, std::nullopt});
+                }
             }
         }
-        return true; // All disks are stationary
+        return events;
     }
 
-    void kickDisk(size_t index, real power, real angle) {
-        // verify stationary status
-        if (!stationary_status()) {
-            throw std::runtime_error("All disks must be stationary before kicking.");
+    void advance_system_dt(T dt) {
+        for (auto& disk : disks) {
+            if (disk.velocity_norm() < eps_tolerance) {
+                disk.velocity = {0.0, 0.0};
+                continue;
+            }
+
+            auto [new_pos, new_vel] = particle_position(
+                disk.center, 
+                disk.velocity, 
+                dt, 
+                static_cast<T>(collision_engine.mu), 
+                static_cast<T>(collision_engine.g)
+            );
+
+            disk.center = new_pos;
+            disk.velocity = new_vel;
         }
-        // validate index
-        if (index >= disks.size()) {
-            throw std::out_of_range("Disk index is out of range.");
-        }
-        // validate power
-        if (power <= 0) {
-            throw std::invalid_argument("Power must be non-negative.");
-        }
-        if (power > 1.0) {
-            throw std::invalid_argument("Power must not exceed 1.0.");
-        }
-        // validate angle
-        if (angle < 0 || angle >= 360) {
-            throw std::invalid_argument("Angle must be in [0, 360) degrees.");
-        }
-        // Convert angle to radians
-        real angle_rad = angle * M_PI / 180.0;
-        // Calculate velocity components
-        real vx = power * std::cos(angle_rad);
-        real vy = power * std::sin(angle_rad);
-        // Set disk velocity
-        disks[index].setVelocity(vx, vy);
-        // start system evolution
-        evolve();
     }
 
-    // evolve the system 
-    std::vector<Frame> evolve() {
-        /*
-        * This function evolves the system over time by repeatedly calling a step
-        * from the physics_engine until stationary status is reached.
-        * It returns a history of the system states (positions of disks and time).
-        * The history can be used for rendering or analysis.
-        */
+    void evolve() {
+        std::vector<T> energy;
+        energy.push_back(system_energy());
 
-        // initialize engine (also checks initialization of disks)
-        engine.set_v_max_dt(bounds, disks);
-
-        // - initialize history data structure
-        std::vector<Frame> history;
-
-        // - initialize time = 0
-        real time = 0.0;
-
-        // do until stationary status is reached
         while (!stationary_status()) {
+            auto collisions = compute_collisions();
+            T min_time = std::numeric_limits<T>::infinity();
 
-            real dt = engine.step(disks); // this modifies the disks in place
+            if (!collisions.empty()) {
+                auto min_it = std::min_element(collisions.begin(), collisions.end(), 
+                    [](const auto& a, const auto& b) {
+                        return a.time < b.time;
+                    });
+                min_time = min_it->time;
+            }
 
-            // - save in some history file the positions and time of the system
-            history.emplace_back(time, disks);
+            if (min_time == std::numeric_limits<T>::infinity()) {
+                advance_system_dt(1000.0);
+                break;
+            }
 
-            // - increment time by dt
-            time += dt;
-        
-        }   // end of while loop
-        return history;
+            advance_system_dt(min_time);
+            collision_engine.resolve_collisions(collisions, disks, wall_lines);
+
+            energy.push_back(system_energy());
+            std::cout << "Sys energy: " << energy.back() << std::endl;
+            
+            break; // Temporary safety break
+        }
+
+        std::cout << "All disks are stationary now.\n";
     }
 
-};  // end of class Table
+private:
+    [[nodiscard]] std::pair<Vec2<T>, Vec2<T>> particle_position(
+        Vec2<T> P0, Vec2<T> v0, T t, T mu, T g) const {
+        
+        T v0_mag = v0.norm();
+
+        if (v0_mag <= eps_tolerance) {
+            return {P0, {0.0, 0.0}};
+        }
+
+        T a = mu * g; 
+
+        if (a <= eps_tolerance) {
+            Vec2<T> displacement = v0 * t;
+            return {P0 + displacement, v0};
+        }
+
+        T t_stop = v0_mag / a;
+        T s;     
+        T speed; 
+
+        if (t <= t_stop) {
+            s = v0_mag * t - 0.5 * a * t * t;
+            speed = v0_mag - a * t;
+        } else {
+            s = (v0_mag * v0_mag) / (2.0 * a);
+            speed = 0.0;
+        }
+
+        if (speed < eps_tolerance) speed = 0.0;
+
+        T inv_mag = 1.0 / v0_mag;
+        Vec2<T> direction = v0 * inv_mag; 
+
+        Vec2<T> displacement = direction * s;
+        Vec2<T> final_pos = P0 + displacement;
+        Vec2<T> final_vel = direction * speed;
+
+        return {final_pos, final_vel};
+    }
+};
 
 #endif // TABLE_H
