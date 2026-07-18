@@ -1,9 +1,7 @@
 .idea/
-Eigen/
-unsupported/
-build/
-c++_development/
-python_development/
-*.gif
 .vscode/
-python/game*/
+python_v0/game*/
+build/
+external/Eigen/
+external/unsupported/
+nproots_example/

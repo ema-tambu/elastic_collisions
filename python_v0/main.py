@@ -1,11 +1,7 @@
 import numpy as np
 from typing import List, Tuple, Union
 import matplotlib.pyplot as plt
-# from matplotlib.patches import Circle, Rectangle
 import matplotlib.patches as patches
-
-import numpy as np
-
 # npDef = np.longdouble
 npDef = np.float64
 npDef_linalg = np.float64
@@ -207,164 +203,9 @@ class CollisionEngine():
             B_prime, t = self.travel_with_friction(A, B, V, self.mu, self.g)
             return np.inf
 
-    # # functions for disk-disk collisions
-    # def generate_collision_polynomial_coefficients(self):
-    #     """
-    #     Generates a python function that returns polynomial coefficients 
-    #     for the collision equation.
-    #     """
-    #     # 1. Define Symbols
-    #     t = sp.symbols('t', real=True)
-    #     xA, yA, xB, yB = sp.symbols('xA yA xB yB', real=True)
-    #     vAx, vAy, vBx, vBy = sp.symbols('vAx vAy vBx vBy', real=True)
-    #     rA, rB = sp.symbols('rA rB', real=True, positive=True)
-    #     a = sp.symbols('a', real=True, positive=True)
-
-    #     # 2. Robust Acceleration (Piecewise prevents divide-by-zero)
-    #     vA_sq = vAx**2 + vAy**2
-    #     vB_sq = vBx**2 + vBy**2
-    #     vA_mag = sp.sqrt(vA_sq)
-    #     vB_mag = sp.sqrt(vB_sq)
-
-    #     # If velocity is 0, acceleration is 0. Else a = -a * (v/|v|)
-    #     aAx = sp.Piecewise((0, sp.Eq(vA_sq, 0)), (-a * vAx / vA_mag, True))
-    #     aAy = sp.Piecewise((0, sp.Eq(vA_sq, 0)), (-a * vAy / vA_mag, True))
-    #     aBx = sp.Piecewise((0, sp.Eq(vB_sq, 0)), (-a * vBx / vB_mag, True))
-    #     aBy = sp.Piecewise((0, sp.Eq(vB_sq, 0)), (-a * vBy / vB_mag, True))
-
-    #     # 3. Position Equations
-    #     pAx = xA + vAx*t + 0.5*aAx*t**2
-    #     pAy = yA + vAy*t + 0.5*aAy*t**2
-    #     pBx = xB + vBx*t + 0.5*aBx*t**2
-    #     pBy = yB + vBy*t + 0.5*aBy*t**2
-
-    #     # 4. Collision Equation: dist^2 - (rA+rB)^2 = 0
-    #     collision_eq = (pAx - pBx)**2 + (pAy - pBy)**2 - (rA + rB)**2
-
-    #     # 5. Extract Coefficients for the quartic polynomial: c0*t^4 + ... + c4 = 0
-    #     # We use .as_poly(t) to ensure we get coefficients in order of decreasing power
-    #     poly = sp.Poly(collision_eq, t)
-    #     coeffs = poly.all_coeffs()
-
-    #     # 6. Create a fast numerical function (lambdify)
-    #     # This converts SymPy math to NumPy math for speed
-    #     args = (xA, yA, xB, yB, vAx, vAy, vBx, vBy, rA, rB, a)
-    #     get_coeffs_func = sp.lambdify(args, coeffs, modules='numpy')
-
-    #     return get_coeffs_func
-
-    # def collision_disk_disk(
-    #     self,
-    #     diskA: Disk,
-    #     diskB: Disk
-    # ) -> npDef:
-    #     xA, yA = diskA.center
-    #     xB, yB = diskB.center
-    #     rA = diskA.radius
-    #     rB = diskB.radius
-    #     vAx, vAy = diskA.velocity
-    #     vBx, vBy = diskB.velocity
-    #     a = self.mu * self.g
-        
-    #     state = {
-    #         'xA': xA, 'yA': yA,
-    #         'vAx': vAx, 'vAy': vAy,
-    #         'xB': xB, 'yB': yB,
-    #         'vBx': vBx, 'vBy': vBy
-    #     }
-    #     friction_a = a
-
-    #     current_time = 0.0
-        
-    #     # We allow up to 2 "phases" (Phase 1: both move, Phase 2: one moves). 
-    #     # If both stop, the loop ends.
-    #     max_iterations = 3 
-        
-    #     # Extract mutable variables
-    #     s = state.copy()
-        
-    #     for _ in range(max_iterations):
-    #         # --- A. Calculate Stop Times ---
-    #         vA_mag = np.sqrt(s['vAx']**2 + s['vAy']**2)
-    #         vB_mag = np.sqrt(s['vBx']**2 + s['vBy']**2)
-            
-    #         # Avoid division by zero if already stopped
-    #         t_stop_A = vA_mag / friction_a if vA_mag > 1e-9 else 0.0
-    #         t_stop_B = vB_mag / friction_a if vB_mag > 1e-9 else 0.0
-            
-    #         # If both are stopped, no collision is possible (assuming they aren't overlapping already)
-    #         if t_stop_A == 0 and t_stop_B == 0:
-    #             return np.inf
-
-    #         # Determine the time window for this phase
-    #         # The physics are valid only until the *first* object stops
-    #         active_times = [t for t in [t_stop_A, t_stop_B] if t > 1e-9]
-    #         max_valid_t = min(active_times) if active_times else 0.0
-            
-    #         # --- B. Solve Polynomial for this Window ---
-    #         get_poly_coeffs = self.generate_collision_polynomial_coefficients()  # this we should do it once for speed
-    #         coeffs = get_poly_coeffs(
-    #             s['xA'], s['yA'], s['xB'], s['yB'],
-    #             s['vAx'], s['vAy'], s['vBx'], s['vBy'],
-    #             rA, rB, friction_a
-    #         )
-            
-    #         # NumPy roots finds all complex roots of the polynomial
-    #         roots = np.roots(coeffs)
-            
-    #         # Filter for real, positive roots within the valid time window
-    #         valid_roots = []
-    #         for r in roots:
-    #             if np.isreal(r):
-    #                 r_real = r.real
-    #                 # We use a small epsilon for 0 to handle floating point noise
-    #                 if -1e-9 <= r_real <= max_valid_t + 1e-9:
-    #                     valid_roots.append(max(0.0, r_real))
-            
-    #         # remove from valid roots any roots that are smaller than self.eps_tol
-    #         valid_roots = [r for r in valid_roots if r > self.eps_tol]
-
-    #         if valid_roots:
-    #             # Found a collision in this phase!
-    #             return current_time + min(valid_roots)
-            
-    #         # --- C. Advance Simulation to Next Phase ---
-    #         # If no collision, advance the system to the moment the first disk stops
-    #         dt = max_valid_t
-    #         current_time += dt
-            
-    #         # Update positions
-    #         # x_new = x + vt - 0.5 * a * (v/|v|) * t^2
-    #         # Note: We must update BOTH disks to the time 'dt'
-    #         for disk in ['A', 'B']:
-    #             vx, vy = s[f'v{disk}x'], s[f'v{disk}y']
-    #             v_mag = np.sqrt(vx**2 + vy**2)
-                
-    #             if v_mag > 1e-9:
-    #                 ax = -friction_a * vx / v_mag
-    #                 ay = -friction_a * vy / v_mag
-                    
-    #                 # Update pos
-    #                 s[f'x{disk}'] += vx*dt + 0.5*ax*dt**2
-    #                 s[f'y{disk}'] += vy*dt + 0.5*ay*dt**2
-                    
-    #                 # Update vel (clamp to 0 if it was the one stopping)
-    #                 # If this disk is the one that reached t_stop, set vel to 0
-    #                 t_stop = t_stop_A if disk == 'A' else t_stop_B
-    #                 if abs(t_stop - dt) < 1e-7:
-    #                     s[f'v{disk}x'] = 0.0
-    #                     s[f'v{disk}y'] = 0.0
-    #                 else:
-    #                     s[f'v{disk}x'] += ax*dt
-    #                     s[f'v{disk}y'] += ay*dt
-    #             else:
-    #                 # Disk was already static, just stays there
-    #                 pass
-
-    #     return np.inf # No collision after checking all phases
-
     @staticmethod
     def _get_collision_coeffs_fast(x0A, y0A, vxA, vyA, axA, ayA, x0B, y0B, vxB, vyB, axB, ayB, rA, rB):
+        # This code was generated by SymPy and optimized for speed.
         x0 = 1.0*axA
         x1 = 1.0*axB
         x2 = 1.0*ayA
@@ -885,7 +726,7 @@ class Table():
 
         # 6. File Saving Logic (Optimized)
         # Ideally, pass the simulation step number to the function to avoid checking files
-        base_path = '/home/ematambu/Documents/elastic_collisions/python_experiments/'
+        base_path = '/home/ematambu/Documents/elastic_collisions/python/'
         if step_number is not None:
             filename = f"table_state_{step_number:03d}.png"
         else:
@@ -1109,8 +950,6 @@ def game_7():
     max_velocity = npDef(20.0)
     angle = npDef(13.7)
     table.disks[0].velocity = npArray([max_velocity * np.cos(np.radians(angle)), max_velocity * np.sin(np.radians(angle))])
-    # for i in [0, 5, 10, 15, 20, 25, 30, 35, 40]:
-    #     table.disks[i].velocity = npArray([max_velocity * np.cos(np.radians(angle)), max_velocity * np.sin(np.radians(angle))])
     table.plot()
     table.kick_disk(0, power=0, angle=0)
     table.plot()
@@ -1118,15 +957,15 @@ def game_7():
 if __name__ == "__main__":
     # remove all png files in the current directory
     import os
-    base_path = '/home/ematambu/Documents/elastic_collisions/python_experiments/'
+    base_path = '/home/ematambu/Documents/elastic_collisions/python/'
     for file in os.listdir(base_path):
         if file.endswith('.png'):
             os.remove(os.path.join(base_path, file))
     
-    # game_1() # ok
-    # game_2() # ok
-    # game_3() # ok
-    # game_4() # ok
-    # game_5()    # not physically correct, but ok...
-    # game_6()    # not physically correct, but ok...
-    game_7()    # stress test with many disks
+    game_1()
+    # game_2()
+    # game_3()
+    # game_4()
+    # game_5()
+    # game_6()
+    # game_7()
