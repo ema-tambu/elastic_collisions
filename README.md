@@ -1,4 +1,7 @@
-## Elastic Collision Engine
+<h1>
+  <img src="scripts/repo_icon.png" width="60" align="absmiddle" style="margin-right: 10px;">
+  Elastic Collision Engine
+</h1>
 
 Event-driven 2D physics engine for simulating elastic collisions with friction. 
 
@@ -7,11 +10,6 @@ It finds the minimum time to the next collision event (disk-disk or disk-wall) a
 
 - `C++` backend for the physics engine
 - Python postprocessing for `.gif` visualization
-
-<!-- ![Demo](examples/game_1_simulation.gif)
-![Demo](examples/game_4_simulation.gif)
-![Demo](examples/game_3_simulation.gif)
-![Demo](examples/game_2_simulation.gif) -->
 
 <img src="examples/game_1_simulation.gif" alt="Demo GIF" width="50%">
 <img src="examples/game_4_simulation.gif" alt="Demo GIF" width="50%">
