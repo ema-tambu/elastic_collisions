@@ -4,7 +4,6 @@ import matplotlib.pyplot as plt
 # from matplotlib.patches import Circle, Rectangle
 import matplotlib.patches as patches
 
-import sympy as sp
 import numpy as np
 
 # npDef = np.longdouble
@@ -886,7 +885,7 @@ class Table():
 
         # 6. File Saving Logic (Optimized)
         # Ideally, pass the simulation step number to the function to avoid checking files
-        base_path = '/home/tambu-pc/Documents/C++/elastic_collisions/python_experiments/'
+        base_path = '/home/ematambu/Documents/elastic_collisions/python_experiments/'
         if step_number is not None:
             filename = f"table_state_{step_number:03d}.png"
         else:
@@ -1089,17 +1088,45 @@ def game_6():
                     angle=npDef(0.0))
     table.plot()
 
+def game_7():
+    """
+    Stress simulation with many disks disposed on a regular grid.
+    """
+    table = Table(width=npDef(10.0), height=npDef(10.0))
+
+    for i in [-4, -3, -2, -1, 0, 1, 2, 3, 4]:
+        for j in [-4, -3, -2, -1, 0, 1, 2, 3, 4]:
+            disk = Disk(
+                radius=npDef(0.2), 
+                position=(npDef(i), npDef(j)),
+                velocity=(npDef(0.0), npDef(0.0)),
+                mass=npDef(1.0)
+            )
+            table.add_disk(disk)
+
+    table.plot()
+    # assign some velocities to some disks
+    max_velocity = npDef(20.0)
+    angle = npDef(13.7)
+    table.disks[0].velocity = npArray([max_velocity * np.cos(np.radians(angle)), max_velocity * np.sin(np.radians(angle))])
+    # for i in [0, 5, 10, 15, 20, 25, 30, 35, 40]:
+    #     table.disks[i].velocity = npArray([max_velocity * np.cos(np.radians(angle)), max_velocity * np.sin(np.radians(angle))])
+    table.plot()
+    table.kick_disk(0, power=0, angle=0)
+    table.plot()
+
 if __name__ == "__main__":
     # remove all png files in the current directory
     import os
-    base_path = '/home/tambu-pc/Documents/C++/elastic_collisions/python_experiments/'
+    base_path = '/home/ematambu/Documents/elastic_collisions/python_experiments/'
     for file in os.listdir(base_path):
         if file.endswith('.png'):
             os.remove(os.path.join(base_path, file))
     
     # game_1() # ok
-    game_2() # ok
+    # game_2() # ok
     # game_3() # ok
     # game_4() # ok
     # game_5()    # not physically correct, but ok...
     # game_6()    # not physically correct, but ok...
+    game_7()    # stress test with many disks
