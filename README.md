@@ -16,12 +16,38 @@ It finds the minimum time to the next collision event (disk-disk or disk-wall) a
 <img src="examples/game_3_simulation.gif" alt="Demo GIF" width="50%">
 <img src="examples/game_2_simulation.gif" alt="Demo GIF" width="50%">
 
+## Play it in the browser
+
+`web/` contains an interactive version: click a disk, aim with the mouse (the arrow length sets the power), click again to shoot.
+The same C++ engine, compiled to WebAssembly, solves the whole shot exactly, event by event.
+Between two events every disk moves in a straight line with constant deceleration `mu*g`, so the browser evaluates the exact closed-form position at every frame. Nothing is time-stepped.
+
+```bash
+# needs the Emscripten SDK on PATH (source emsdk_env.sh)
+./build_web.sh                    # -> web/engine.js (wasm embedded)
+python3 -m http.server -d web     # then open http://localhost:8000
+```
+
+Opening `web/index.html` directly from disk also works, since the wasm binary is embedded in `engine.js`.
+
+## Tests
+
+```bash
+g++ -O2 -std=c++20 -Iinclude -Iexternal tests/stress_test.cpp -o stress
+./stress 5000 1          # random shots on the game layout
+./stress 3000 1 packed   # adversarial layout: touching rack, Newton's cradle, disk on a wall
+```
+
+The stress test fires random kicks and samples the exact trajectories between events. It checks that disks never overlap or leave the table, that energy never increases, and that every shot comes to rest.
+
 ## Project Structure
 
 *   `src/` & `include/`: contain header-only physics engine and config parser.
 *   `external/`: link to Eigen library.
 *   `scripts/`: Python post-processing tool for visualization.
 *   `examples/`: Sample `.ini` configuration input files.
+*   `web/`: browser game (`index.html`, `game.js`); `src/wasm_bindings.cpp` exposes the engine to JavaScript.
+*   `tests/`: randomized stress test of the engine.
 
 ## Installation \& First Run
 ```bash

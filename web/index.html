@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Elastic Collisions — Live</title>
+  <link rel="icon" href="../scripts/repo_icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Elastic Collisions</h1>
+      <p id="status" aria-live="polite">Loading engine…</p>
+    </header>
+
+    <div id="stage">
+      <canvas id="table" aria-label="Collision table. Click a disk, aim with the mouse, click again to shoot."></canvas>
+    </div>
+
+    <section id="hud">
+      <dl class="stats">
+        <div><dt>Shots</dt><dd id="stat-shots">0</dd></div>
+        <div><dt>Time</dt><dd id="stat-time">0.00 s</dd></div>
+        <div><dt>Events</dt><dd id="stat-events">–</dd></div>
+        <div><dt>Kinetic energy</dt><dd id="stat-energy">0.000 J</dd></div>
+      </dl>
+      <div class="controls">
+        <div class="speed" role="group" aria-label="Playback speed">
+          <button data-speed="0.25">¼×</button>
+          <button data-speed="0.5">½×</button>
+          <button data-speed="1" class="active">1×</button>
+          <button data-speed="2">2×</button>
+        </div>
+        <button id="btn-skip" title="Jump to the end of the shot (Space)">Skip</button>
+        <button id="btn-trails" class="active" title="Show trajectories (T)">Trails</button>
+        <button id="btn-reset" title="Back to the starting position (R)">Reset</button>
+      </div>
+    </section>
+
+    <footer>
+      <p>
+        Click a disk, aim with the mouse (arrow length = power), click again to shoot — or drag and release.
+        <kbd>Esc</kbd> cancels.
+      </p>
+      <p id="engine-info" class="muted"></p>
+    </footer>
+  </main>
+
+  <script src="engine.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>
