@@ -154,6 +154,18 @@ public:
     std::vector<CollisionEvent<T>> compute_collisions() {
         std::vector<CollisionEvent<T>> collisions;
 
+        // Exact pruning: under friction a disk can travel at most v^2 / (2 mu g)
+        // before stopping. If two bodies are further apart than their combined
+        // reach they cannot collide, so the (expensive) quartic solve is skipped.
+        // Skipped pairs would have returned "no collision" anyway.
+        const T a_fric = collision_engine.mu * collision_engine.g;
+        const T margin = collision_engine.contact_tol;
+        auto reach = [&](const Disk<T>& d) {
+            return a_fric > static_cast<T>(0.0)
+                ? d.velocity_norm_squared() / (static_cast<T>(2.0) * a_fric)
+                : std::numeric_limits<T>::infinity();
+        };
+
         for (size_t i = 0; i < disks.size(); ++i) {
             T v_norm = std::sqrt(disks[i].velocity_norm_squared());
             
@@ -163,14 +175,22 @@ public:
             }
 
             // Only check wall collisions if disk i is actually moving
+            const T reach_i = reach(disks[i]);
             if (v_norm >= eps_tolerance) {
                 for (size_t w = 0; w < walls.size(); ++w) {
+                    const auto& L = walls[w].line;
+                    T line_dist = std::abs(L[0]*disks[i].center[0] + L[1]*disks[i].center[1] + L[2])
+                                / std::sqrt(L[0]*L[0] + L[1]*L[1]);
+                    if (line_dist - disks[i].radius > reach_i + margin) continue;
                     T t = walls[w].bounded
                         ? collision_engine.collision_disk_segment(disks[i], walls[w])
                         : collision_engine.collision_disk_line(disks[i], walls[w].line);
                     collisions.push_back({t, CollisionKind::DiskWall, static_cast<int>(i), static_cast<int>(w)});
                 }
                 for (size_t p = 0; p < posts.size(); ++p) {
+                    T gap = std::hypot(disks[i].center[0] - posts[p].center[0], disks[i].center[1] - posts[p].center[1])
+                          - disks[i].radius - posts[p].radius;
+                    if (gap > reach_i + margin) continue;
                     T t = collision_engine.collision_disk_post(disks[i], posts[p]);
                     collisions.push_back({t, CollisionKind::DiskPost, static_cast<int>(i), static_cast<int>(p)});
                 }
@@ -182,8 +202,11 @@ public:
                 
                 // If BOTH disks are stationary, they cannot collide. Skip the math.
                 if (v_norm < eps_tolerance && vj_norm < eps_tolerance) {
-                    continue; 
+                    continue;
                 }
+                T gap = std::hypot(disks[i].center[0] - disks[j].center[0], disks[i].center[1] - disks[j].center[1])
+                      - disks[i].radius - disks[j].radius;
+                if (gap > reach_i + reach(disks[j]) + margin) continue;
 
                 T t = collision_engine.collision_disk_disk(disks[i], disks[j]);
                 collisions.push_back({t, CollisionKind::DiskDisk, static_cast<int>(i), static_cast<int>(j)});

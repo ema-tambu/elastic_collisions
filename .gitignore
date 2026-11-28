@@ -6,3 +6,6 @@ external/Eigen/
 external/unsupported/
 nproots_example/
 .firebase/
+rl/runs/
+rl/*.so
+__pycache__/
