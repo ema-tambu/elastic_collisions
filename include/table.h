@@ -11,6 +11,8 @@
 #include <limits>
 #include <iomanip>
 #include <fstream>
+#include <numbers>
+#include <stdexcept>
 
 template <FloatType T>
 class Table {
@@ -30,6 +32,17 @@ public:
     int event_counter = 0;
     std::ofstream csv_file;
 
+    // --- In-memory event log (used by the web build) ---
+    // One record per event: [global_time, x_0, y_0, vx_0, vy_0, x_1, ...].
+    // Between two records every disk moves on a straight line with constant
+    // friction deceleration, so the exact state at any intermediate time can be
+    // reconstructed in closed form from the previous record.
+    bool keep_history = false;
+    std::vector<T> history;
+
+    bool verbose = true;          // print progress to stdout
+    int max_events = 1000000;     // safety cap for a single evolve() call
+
     void init_recording(const std::string& filename) {
         csv_file.open(filename);
         if (csv_file.is_open()) {
@@ -46,7 +59,16 @@ public:
     }
 
     void record_state() {
-        if (!csv_file.is_open()) return;
+        if (keep_history) {
+            history.push_back(global_time);
+            for (const auto& disk : disks) {
+                history.push_back(disk.center[0]);
+                history.push_back(disk.center[1]);
+                history.push_back(disk.velocity[0]);
+                history.push_back(disk.velocity[1]);
+            }
+        }
+        if (!csv_file.is_open()) { event_counter++; return; }
         for (const auto& disk : disks) {
             // We use high precision to perfectly preserve the state
             csv_file << event_counter << "," 
@@ -103,11 +125,11 @@ public:
     }
 
     void kick_disk(int disk_index, T power, T angle_degrees) {
-        if (disk_index < 0 || disk_index >= disks.size()) {
+        if (disk_index < 0 || disk_index >= static_cast<int>(disks.size())) {
             throw std::out_of_range("Disk index out of range.");
         }
         
-        T angle_rad = angle_degrees * (M_PI / static_cast<T>(180.0));
+        T angle_rad = angle_degrees * (std::numbers::pi_v<T> / static_cast<T>(180.0));
         disks[disk_index].velocity[0] += max_velocity * power * std::cos(angle_rad);
         disks[disk_index].velocity[1] += max_velocity * power * std::sin(angle_rad);
         
@@ -207,12 +229,21 @@ public:
     void evolve() {
         std::vector<T> energy_history;
         energy_history.push_back(system_energy());
-        std::cout << "Initial system energy: " << energy_history.back() << "\n";
-        
-        print_state("Initial State");
+        if (verbose) std::cout << "Initial system energy: " << energy_history.back() << "\n";
+
+        if (verbose) print_state("Initial State");
         record_state(); // Record the exact state the moment the kick happens
 
+        int events_this_call = 0;
         while (!stationary_status()) {
+            if (++events_this_call > max_events) {
+                // Should never happen in practice; guards against a pathological
+                // infinite cascade freezing the caller (e.g. the browser tab).
+                std::cerr << "Warning: event cap reached, stopping all disks.\n";
+                for (auto& disk : disks) disk.velocity = {static_cast<T>(0.0), static_cast<T>(0.0)};
+                record_state();
+                break;
+            }
             auto collisions = compute_collisions();
             
             T min_time = std::numeric_limits<T>::infinity();
@@ -244,11 +275,13 @@ public:
             record_state(); // Record state exactly at this collision event
             
             energy_history.push_back(system_energy());
-            std::cout << "System energy: " << energy_history.back() << "\n";
+            if (verbose) std::cout << "System energy: " << energy_history.back() << "\n";
         }
-        
-        print_state("Final State");
-        std::cout << "All disks are stationary now.\n";
+
+        if (verbose) {
+            print_state("Final State");
+            std::cout << "All disks are stationary now.\n";
+        }
     }
 
 };

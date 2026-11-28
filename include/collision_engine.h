@@ -25,6 +25,8 @@ public:
     T mu;
     T g;
     T eps_tol;
+    bool verbose = true;  // print progress to stdout (disabled in the web build)
+    T contact_tol = static_cast<T>(1e-9);  // gap below which two bodies count as touching
 
     // Constructor with your default values
     CollisionEngine(T friction_coefficient = static_cast<T>(0.1),
@@ -36,7 +38,20 @@ public:
     T collision_disk_line(const Disk<T>& disk, const std::array<T, 3>& line) const {
         auto A = disk.center;
         auto V = disk.velocity;
-        
+
+        // Already in contact with the wall and moving into it -> immediate bounce.
+        // (Happens when a disk touching a wall is hit by another disk; the
+        // tangent-point construction below would return t ~ 0 and be discarded.)
+        {
+            T L = std::sqrt(line[0]*line[0] + line[1]*line[1]);
+            T signed_dist = (line[0]*A[0] + line[1]*A[1] + line[2]) / L;
+            T v_normal = (line[0]*V[0] + line[1]*V[1]) / L;   // along +normal
+            bool moving_into_wall = (signed_dist > 0) ? (v_normal < 0) : (v_normal > 0);
+            if (moving_into_wall && std::abs(signed_dist) - disk.radius <= contact_tol) {
+                return static_cast<T>(0.0);
+            }
+        }
+
         std::array<T, 3> trajectory_line = {
             -V[1], 
              V[0], 
@@ -116,14 +131,21 @@ public:
                 diskA.radius, diskB.radius
             );
 
-            auto valid_roots = PhysicsMath::solve_real_roots(coeffs, eps_tol);
+            auto real_roots = PhysicsMath::solve_real_roots(coeffs, eps_tol);
 
+            // A root of f(t) = |pB - pA|^2 - (rA + rB)^2 is a physical impact only
+            // if the disks are approaching there, i.e. f'(t) < 0. This rejects the
+            // t ~ 0 root of a pair that has just bounced (separating), while still
+            // catching a pair that is touching and moving into each other, which a
+            // plain "t > eps" filter would miss (the disks would pass through).
             T min_valid_root = std::numeric_limits<T>::infinity();
-            for (T r : valid_roots) {
+            for (T r : real_roots) {
                 if (r >= -static_cast<T>(1e-9) && r <= max_valid_t + static_cast<T>(1e-9)) {
-                    T clamped_r = std::max(static_cast<T>(0.0), r);
-                    if (clamped_r > eps_tol) {
-                        min_valid_root = std::min(min_valid_root, clamped_r);
+                    T t = std::max(static_cast<T>(0.0), r);
+                    T df = ((static_cast<T>(4.0)*coeffs[0]*t + static_cast<T>(3.0)*coeffs[1])*t
+                            + static_cast<T>(2.0)*coeffs[2])*t + coeffs[3];
+                    if (df < static_cast<T>(0.0)) {
+                        min_valid_root = std::min(min_valid_root, t);
                     }
                 }
             }
@@ -177,7 +199,7 @@ public:
             min_time = std::min(min_time, c.time);
         }
 
-        std::cout << "Resolving collisions... Minimum time: " << min_time << "\n";
+        if (verbose) std::cout << "Resolving collisions... Minimum time: " << min_time << "\n";
 
         for (const auto& c : collisions) {
             if (std::abs(c.time - min_time) >= eps_tol) continue;

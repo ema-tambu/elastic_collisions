@@ -6,6 +6,7 @@
 #include <cmath>
 #include <limits>
 #include <concepts>
+#include <algorithm>
 #include <unsupported/Eigen/Polynomials>
 #include "disk.h"
 
@@ -44,14 +45,36 @@ namespace PhysicsMath {
         };
     }
 
-    // 2. The np.roots replacement
+    // 2. The np.roots replacement: returns ALL real roots (any sign).
+    //    The caller decides which ones are physical collisions.
     template <FloatType T>
     inline std::vector<T> solve_real_roots(const std::vector<T>& numpy_coeffs, T eps_tol) {
         std::vector<T> valid_roots;
         if (numpy_coeffs.empty()) return valid_roots;
 
-        Eigen::Matrix<T, Eigen::Dynamic, 1> eigen_coeffs(numpy_coeffs.size());
-        for (size_t i = 0; i < numpy_coeffs.size(); ++i) {
+        // Strip vanishing leading coefficients. They appear whenever both disks
+        // decelerate along the same direction (equal accelerations -> the t^4 and
+        // t^3 terms cancel). Eigen's solver requires a non-zero leading term:
+        // with NDEBUG it silently produces garbage roots, without it aborts.
+        T scale = static_cast<T>(0.0);
+        for (T c : numpy_coeffs) scale = std::max(scale, std::abs(c));
+        if (scale == static_cast<T>(0.0)) return valid_roots;
+
+        size_t lead = 0;
+        const T rel_tol = std::numeric_limits<T>::epsilon() * static_cast<T>(16.0);
+        while (lead < numpy_coeffs.size() && std::abs(numpy_coeffs[lead]) <= rel_tol * scale) {
+            ++lead;
+        }
+        const size_t n = numpy_coeffs.size() - lead;   // number of remaining coefficients
+        if (n < 2) return valid_roots;                 // constant polynomial: no roots
+
+        if (n == 2) {                                  // linear: c0*t + c1 = 0
+            valid_roots.push_back(-numpy_coeffs[lead + 1] / numpy_coeffs[lead]);
+            return valid_roots;
+        }
+
+        Eigen::Matrix<T, Eigen::Dynamic, 1> eigen_coeffs(n);
+        for (size_t i = 0; i < n; ++i) {
             eigen_coeffs[i] = numpy_coeffs[numpy_coeffs.size() - 1 - i];
         }
 
@@ -61,10 +84,7 @@ namespace PhysicsMath {
         const auto& roots = solver.roots();
         for (int i = 0; i < roots.size(); ++i) {
             if (std::abs(roots[i].imag()) < eps_tol) {
-                T real_root = roots[i].real();
-                if (real_root > eps_tol) {
-                    valid_roots.push_back(real_root);
-                }
+                valid_roots.push_back(roots[i].real());
             }
         }
         return valid_roots;
