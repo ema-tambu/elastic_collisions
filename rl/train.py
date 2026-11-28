@@ -21,11 +21,12 @@ import time
 import numpy as np
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback
-from stable_baselines3.common.vec_env import SubprocVecEnv, VecMonitor
+from stable_baselines3.common.vec_env import VecMonitor
 
 from agents import HeuristicAgent, PolicyAgent, RandomAgent
 from arena import point_win_rate
 from env import SelfPlayEnv
+from vec_env import BatchedSubprocVecEnv
 
 
 def make_env(rank: int, seed: int):
@@ -85,7 +86,14 @@ class SelfPlayCallback(BaseCallback):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--steps", type=int, default=10_000_000)
-    ap.add_argument("--envs", type=int, default=max(1, (os.cpu_count() or 2) - 2))
+    ap.add_argument("--envs", type=int, default=32, help="total environments")
+    ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2),
+                    help="processes; each runs envs/workers environments")
+    ap.add_argument("--n-steps", type=int, default=256, help="rollout length per environment")
+    ap.add_argument("--batch-size", type=int, default=4096)
+    ap.add_argument("--torch-threads", type=int, default=4, help="threads for PPO updates")
+    ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--lr-decay", action="store_true", help="decay the learning rate linearly to 0")
     ap.add_argument("--run", default=time.strftime("runs/%Y%m%d-%H%M%S"))
     ap.add_argument("--snapshot-every", type=int, default=250_000)
     ap.add_argument("--eval-every", type=int, default=250_000)
@@ -94,15 +102,17 @@ def main():
     ap.add_argument("--device", default="cpu")      # the MLP is tiny: CPU is usually faster
     args = ap.parse_args()
 
-    env = VecMonitor(SubprocVecEnv([make_env(i, args.seed) for i in range(args.envs)]))
+    import torch
+    torch.set_num_threads(args.torch_threads)
+    env = VecMonitor(BatchedSubprocVecEnv([make_env(i, args.seed) for i in range(args.envs)], args.workers))
     model = PPO(
         "MlpPolicy", env,
-        n_steps=512, batch_size=2048, n_epochs=5,
-        learning_rate=3e-4, gamma=0.99, gae_lambda=0.95, clip_range=0.2, ent_coef=0.005,
+        n_steps=args.n_steps, batch_size=args.batch_size, n_epochs=5,
+        learning_rate=(lambda progress: args.lr * progress) if args.lr_decay else args.lr, gamma=0.99, gae_lambda=0.95, clip_range=0.2, ent_coef=0.005,
         policy_kwargs=dict(net_arch=dict(pi=[256, 256], vf=[256, 256])),
         tensorboard_log=args.run, seed=args.seed, device=args.device, verbose=1,
     )
-    print(f"run dir: {args.run} | envs: {args.envs} | params: "
+    print(f"run dir: {args.run} | envs: {args.envs} on {args.workers} workers | params: "
           f"{sum(p.numel() for p in model.policy.parameters()):,}")
     cb = SelfPlayCallback(args.run, args.snapshot_every, args.eval_every, args.eval_points)
     model.learn(total_timesteps=args.steps, callback=cb, tb_log_name="ppo")

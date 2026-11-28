@@ -54,13 +54,24 @@ class HeuristicAgent:
                          int(np.argmin(np.abs((ANGLES - angle + 180) % 360 - 180)))])
 
 
+_POLICY_CACHE: dict = {}   # path -> policy, shared by all environments of a process
+
+
+def load_policy(path: str):
+    if path not in _POLICY_CACHE:
+        from stable_baselines3 import PPO
+        policy = PPO.load(path, device="cpu").policy
+        policy.set_training_mode(False)
+        _POLICY_CACHE[path] = policy
+    return _POLICY_CACHE[path]
+
+
 class PolicyAgent:
     """Wraps a trained Stable-Baselines3 policy (or a path to a saved model)."""
 
     def __init__(self, policy, deterministic=False, name="policy"):
         if isinstance(policy, str):
-            from stable_baselines3 import PPO
-            policy = PPO.load(policy, device="cpu").policy
+            policy = load_policy(policy)
         self.policy = policy
         self.deterministic = deterministic
         self.name = name
