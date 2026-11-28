@@ -43,6 +43,27 @@
       </div>
     </section>
 
+    <details id="settings">
+      <summary>Settings</summary>
+      <form id="settings-form">
+        <label>Player disk radius <output data-for="playerR"></output>
+          <input type="range" name="playerR" min="0.15" max="0.35" step="0.01"></label>
+        <label>Player disk mass <output data-for="playerM"></output>
+          <input type="range" name="playerM" min="0.5" max="5" step="0.1"></label>
+        <label>Ball mass <output data-for="ballM"></output>
+          <input type="range" name="ballM" min="0.2" max="5" step="0.1"></label>
+        <label>Friction μ <output data-for="mu"></output>
+          <input type="range" name="mu" min="0.05" max="0.4" step="0.01"></label>
+        <label>Kick speed at 100 % <output data-for="maxVelocity"></output>
+          <input type="range" name="maxVelocity" min="3" max="15" step="0.5"></label>
+        <div class="settings-actions">
+          <button type="submit">Apply &amp; new match</button>
+          <button type="button" id="settings-defaults">Defaults</button>
+          <span class="muted">In collisions only the mass <em>ratio</em> player : ball matters. A kick sets the disk's speed directly.</span>
+        </div>
+      </form>
+    </details>
+
     <footer>
       <p>
         Two players, one screen. Take turns flicking one of your own disks into the ball; first to

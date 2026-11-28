@@ -10,6 +10,11 @@ It finds the minimum time to the next collision event (disk-disk or disk-wall) a
 
 - `C++` backend for the physics engine
 - Python postprocessing for `.gif` visualization
+- Browser game on the same engine (compiled to WebAssembly)
+
+### ▶ Play it online: **[elastic-collisions-game.web.app](https://elastic-collisions-game.web.app)**
+
+Two-player disk football: take turns flicking your disks into the ball. First to 3 goals wins.
 
 <img src="examples/game_1_simulation.gif" alt="Demo GIF" width="50%">
 <img src="examples/game_4_simulation.gif" alt="Demo GIF" width="50%">
@@ -20,6 +25,8 @@ It finds the minimum time to the next collision event (disk-disk or disk-wall) a
 
 `web/` contains a two-player disk football game: 5 disks per team plus a ball, two goals, first to 3 goals wins.
 Players take turns. Click one of your disks, aim with the mouse (the arrow length sets the power), then click again to shoot.
+A goal straight from the kick-off doesn't count: it's a foul, and the other team kicks off.
+The Settings panel adjusts player disk size and mass, ball mass, friction and kick speed. A change starts a new match.
 
 The same C++ engine, compiled to WebAssembly, solves each shot exactly, event by event.
 Between two events every disk moves in a straight line with constant deceleration `mu*g`, so the browser evaluates the exact closed-form position at every frame. Nothing is time-stepped.

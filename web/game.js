@@ -20,10 +20,28 @@ const PITCH = {
   goalDepth: 0.5,  // net depth (also the cushion width)
   postR: 0.06,
 };
-const PHYSICS = { mu: 0.15, g: 9.80665, maxVelocity: 9 };   // m/s at 100 % power
+const G_ACC = 9.80665;
+const BALL_R = 0.15;
 
-const BALL = { r: 0.15, m: 0.5 };
-const PLAYER = { r: 0.2, m: 1.0 };
+// Tunable from the Settings panel (stored in localStorage, applied on a new match).
+const DEFAULT_SETTINGS = {
+  playerR: 0.25,     // player disk radius (m)
+  playerM: 2.0,      // player disk mass (kg)
+  ballM: 1.2,        // ball mass (kg)
+  mu: 0.15,          // friction coefficient
+  maxVelocity: 9,    // speed given by a 100 % kick (m/s)
+};
+const SETTINGS_KEY = "elastic-collisions-settings";
+
+function loadSettings() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
+    const out = { ...DEFAULT_SETTINGS };
+    for (const k of Object.keys(out)) if (Number.isFinite(saved[k])) out[k] = saved[k];
+    return out;
+  } catch { return { ...DEFAULT_SETTINGS }; }
+}
+let settings = loadSettings();
 
 // Kick-off formation for the left team (mirrored for the right team).
 const FORMATION = [
@@ -39,11 +57,15 @@ const TEAMS = [
 const BALL_STYLE = { fill: "#f4f1ea", edge: "#9c978c", trail: "#ffffff" };
 
 // Disk 0 is the ball, 1..5 Red, 6..10 Blue.
-const DISKS = [{ team: -1, r: BALL.r, m: BALL.m, home: [0, 0] }];
-TEAMS.forEach((team, t) => FORMATION.forEach(([x, y]) =>
-  DISKS.push({ team: t, r: PLAYER.r, m: PLAYER.m, home: [-team.side * x, y] })));
+let DISKS = [];
+function buildDisks() {
+  DISKS = [{ team: -1, r: BALL_R, m: settings.ballM, home: [0, 0] }];
+  TEAMS.forEach((team, t) => FORMATION.forEach(([x, y]) =>
+    DISKS.push({ team: t, r: settings.playerR, m: settings.playerM, home: [-team.side * x, y] })));
+}
+buildDisks();
 const N = DISKS.length;
-const A_FRIC = PHYSICS.mu * PHYSICS.g;
+let A_FRIC = settings.mu * G_ACC;
 
 const ARROW_MAX = 2.0;       // arrow length (m, from the disk edge) at 100 % power
 const DRAG_THRESHOLD = 6;    // px of movement that turns a press into a drag-shot
@@ -76,6 +98,7 @@ let showTrails = true;
 let score = [0, 0];
 let turn = 0;                 // team to play
 let kickoffTeam = 0;          // alternates between matches
+let kickoffPending = true;    // next shot is a kick-off: it may not score directly
 let banner = null;            // { title, sub, born, sticky }
 let pauseUntil = 0;
 
@@ -98,7 +121,9 @@ let view = { scale: 1, ox: 0, oy: 0, cssW: 0, cssH: 0, dpr: 1 };
 function buildTable() {
   if (table) table.delete();
   const { halfW: X, halfH: Y, goalHalf: G, goalDepth: D, postR } = PITCH;
-  table = new engine.Table(2 * X, 2 * Y, PHYSICS.maxVelocity, PHYSICS.mu, PHYSICS.g);
+  buildDisks();
+  A_FRIC = settings.mu * G_ACC;
+  table = new engine.Table(2 * X, 2 * Y, settings.maxVelocity, settings.mu, G_ACC);
   table.clearWalls();
   table.addWall(-X, Y, X, Y);
   table.addWall(-X, -Y, X, -Y);
@@ -121,6 +146,7 @@ function kickoffFormation() {
   });
   vel.fill(0);
   shot = null; trails = []; flashes = [];
+  kickoffPending = true;
 }
 
 function newMatch() {
@@ -142,7 +168,8 @@ function fire(diskIndex, power, angleDeg) {
   const n = rec.length / stride;
   shot = { rec, stride, n, t0: rec[0], tEnd: rec[(n - 1) * stride] - rec[0],
            seg: 0, simT: 0, goal: findGoal(rec, stride, n), goalShown: false,
-           shooter: DISKS[diskIndex].team };
+           shooter: DISKS[diskIndex].team, kickoff: kickoffPending };
+  kickoffPending = false;
   trails = Array.from({ length: N }, (_, i) => [[rec[1 + 4 * i], rec[2 + 4 * i]]]);
   flashes = [];
   ui.info.textContent =
@@ -155,7 +182,7 @@ function fire(diskIndex, power, angleDeg) {
 // analytically on each straight segment between events. Right goal -> Red
 // scores (team 0), left goal -> Blue (team 1); own goals count the same way.
 function findGoal(rec, stride, n) {
-  const line = PITCH.halfW + BALL.r;
+  const line = PITCH.halfW + BALL_R;
   for (let k = 0; k < n; k++) {
     const b = k * stride;
     const x = rec[b + 1], vx = rec[b + 3], vy = rec[b + 4];
@@ -223,7 +250,13 @@ function onEvent(k) {
 function endOfShot() {
   vel.fill(0);
   const goal = shot.goal;
-  if (goal) {
+  if (goal && shot.kickoff) {
+    // Foul: the ball went straight in from the kick-off. No goal; the other
+    // team kicks off from the starting formation.
+    turn = 1 - shot.shooter;
+    pauseUntil = frameNow + PAUSE_AFTER_GOAL;
+    setMode("pause");
+  } else if (goal) {
     if (score[goal.team] >= GOALS_TO_WIN) {
       banner = { title: `${TEAMS[goal.team].name} wins`, sub: `${score[0]} – ${score[1]}`, born: frameNow, sticky: true };
       setMode("over");
@@ -239,8 +272,13 @@ function endOfShot() {
 }
 
 function scoreGoal(goal) {
-  score[goal.team]++;
   shot.goalShown = true;
+  if (shot.kickoff) {
+    banner = { title: "No goal", sub: `Straight in from the kick-off · ${TEAMS[1 - shot.shooter].name} kicks off`,
+               born: frameNow, sticky: false };
+    return;
+  }
+  score[goal.team]++;
   const own = shot.shooter !== goal.team ? " (own goal)" : "";
   banner = { title: "Goal", sub: `${TEAMS[goal.team].name}${own} · ${score[0]} – ${score[1]}`, born: frameNow, sticky: false };
 }
@@ -352,6 +390,33 @@ ui.trails.addEventListener("click", toggleTrails);
 ui.reset.addEventListener("click", () => {
   if (mode === "over" || score[0] + score[1] === 0 || confirm("Abandon this match and start a new one?")) newMatch();
 });
+
+// Settings panel: edits are previewed in the labels, applied with a new match.
+const settingsForm = document.getElementById("settings-form");
+const UNITS = { playerR: " m", playerM: " kg", ballM: " kg", mu: "", maxVelocity: " m/s" };
+
+function showSettings(values) {
+  for (const [k, v] of Object.entries(values)) {
+    settingsForm.elements[k].value = v;
+    settingsForm.querySelector(`output[data-for="${k}"]`).textContent = v + UNITS[k];
+  }
+}
+settingsForm.addEventListener("input", (e) => {
+  const k = e.target.name;
+  if (k in UNITS) settingsForm.querySelector(`output[data-for="${k}"]`).textContent = e.target.value + UNITS[k];
+});
+settingsForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const next = {};
+  for (const k of Object.keys(DEFAULT_SETTINGS)) next[k] = parseFloat(settingsForm.elements[k].value);
+  const inMatch = score[0] + score[1] > 0 && mode !== "over";
+  if (inMatch && !confirm("Applying the settings starts a new match. Continue?")) return;
+  settings = next;
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* private mode */ }
+  newMatch();
+});
+document.getElementById("settings-defaults").addEventListener("click", () => showSettings(DEFAULT_SETTINGS));
+showSettings(settings);
 
 function skip() {
   if (mode !== "rolling") return;
@@ -640,7 +705,9 @@ function updateHud() {
   ui.events.textContent = shot ? `${shot.seg} / ${shot.n - 1}` : "–";
 
   const team = TEAMS[turn].name;
-  if (mode === "idle") ui.status.textContent = `${team} to play — pick one of your disks`;
+  if (mode === "idle") ui.status.textContent = kickoffPending
+    ? `${team} to kick off — a goal straight from the kick-off doesn't count`
+    : `${team} to play — pick one of your disks`;
   else if (mode === "aiming") {
     ui.status.textContent = aim.leftDisk
       ? `${team} aiming — power ${Math.round(aim.power * 100)}%, ${((aim.angle + 360) % 360).toFixed(1)}° · click to shoot`
