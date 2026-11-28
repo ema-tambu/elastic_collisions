@@ -3,25 +3,30 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Elastic Collisions — Live</title>
-  <link rel="icon" href="../scripts/repo_icon.png">
+  <title>Elastic Collisions — Disk Football</title>
+  <meta name="description" content="Two-player disk football on an exact, event-driven physics engine (C++ compiled to WebAssembly).">
+  <link rel="icon" href="icon.png">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <main>
     <header>
       <h1>Elastic Collisions</h1>
+      <div class="scoreboard" aria-label="Score">
+        <span id="side-0" class="side red"><span class="dot"></span>Red</span>
+        <span class="score"><span id="score-0">0</span><span class="sep">–</span><span id="score-1">0</span></span>
+        <span id="side-1" class="side blue">Blue<span class="dot"></span></span>
+      </div>
       <p id="status" aria-live="polite">Loading engine…</p>
     </header>
 
     <div id="stage">
-      <canvas id="table" aria-label="Collision table. Click a disk, aim with the mouse, click again to shoot."></canvas>
+      <canvas id="table" aria-label="Football pitch. Click one of your disks, aim with the mouse, click again to shoot."></canvas>
     </div>
 
     <section id="hud">
       <dl class="stats">
-        <div><dt>Shots</dt><dd id="stat-shots">0</dd></div>
-        <div><dt>Time</dt><dd id="stat-time">0.00 s</dd></div>
+        <div><dt>Time</dt><dd id="stat-time">–</dd></div>
         <div><dt>Events</dt><dd id="stat-events">–</dd></div>
         <div><dt>Kinetic energy</dt><dd id="stat-energy">0.000 J</dd></div>
       </dl>
@@ -34,14 +39,15 @@
         </div>
         <button id="btn-skip" title="Jump to the end of the shot (Space)">Skip</button>
         <button id="btn-trails" class="active" title="Show trajectories (T)">Trails</button>
-        <button id="btn-reset" title="Back to the starting position (R)">Reset</button>
+        <button id="btn-reset" title="Start a new match">Restart</button>
       </div>
     </section>
 
     <footer>
       <p>
-        Click a disk, aim with the mouse (arrow length = power), click again to shoot — or drag and release.
-        <kbd>Esc</kbd> cancels.
+        Two players, one screen. Take turns flicking one of your own disks into the ball; first to
+        3 goals wins. Click a disk, aim with the mouse (arrow length = power), click again to shoot —
+        or drag and release. <kbd>Esc</kbd> cancels.
       </p>
       <p id="engine-info" class="muted"></p>
     </footer>

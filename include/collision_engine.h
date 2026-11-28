@@ -10,13 +10,32 @@
 #include <algorithm>
 #include <iostream>
 
+// A wall is the line a*x + b*y + c = 0. If `bounded`, only the segment p0-p1
+// of that line is solid (e.g. the side walls next to a goal mouth).
+template <FloatType T>
+struct Wall {
+    std::string key;
+    std::array<T, 3> line;
+    bool bounded = false;
+    std::array<T, 2> p0{}, p1{};
+};
+
+// A fixed circular obstacle with infinite mass (e.g. a goal post, which also
+// caps the exposed end of a wall segment).
+template <FloatType T>
+struct Post {
+    std::array<T, 2> center;
+    T radius;
+};
+
+enum class CollisionKind { DiskDisk, DiskWall, DiskPost };
+
 template <FloatType T>
 struct CollisionEvent {
     T time;
-    bool is_disk_disk;
+    CollisionKind kind;
     int diskA_id;
-    int diskB_id;         // Used if disk-disk, ignored if disk-wall
-    std::string wall_key; // Used if disk-wall, ignored if disk-disk
+    int other_id;         // disk B id, wall index or post index depending on kind
 };
 
 template <FloatType T>
@@ -83,6 +102,51 @@ public:
         }
         
         return travel_res.time;
+    }
+
+    // 1b. Disk - bounded wall segment.
+    // The center moves along the unit direction u with travelled distance s(t);
+    // its signed distance to the line is d(s) = d0 + s * (n.u). Contact happens
+    // when |d| = r on the side the disk is on, and counts only if the contact
+    // point lies on the segment (its ends are covered by posts).
+    T collision_disk_segment(const Disk<T>& disk, const Wall<T>& wall) const {
+        const T inf = std::numeric_limits<T>::infinity();
+        const T vx = disk.velocity[0], vy = disk.velocity[1];
+        const T v = std::sqrt(vx*vx + vy*vy);
+        if (v == static_cast<T>(0.0)) return inf;
+        const T ux = vx / v, uy = vy / v;
+
+        const T L = std::sqrt(wall.line[0]*wall.line[0] + wall.line[1]*wall.line[1]);
+        const T nx = wall.line[0] / L, ny = wall.line[1] / L;
+        const T d0 = nx*disk.center[0] + ny*disk.center[1] + wall.line[2] / L;
+        const T side = (d0 >= static_cast<T>(0.0)) ? static_cast<T>(1.0) : static_cast<T>(-1.0);
+        const T approach = -side * (nx*ux + ny*uy);           // > 0 when moving towards the line
+        if (approach <= static_cast<T>(0.0)) return inf;
+
+        T s = (std::abs(d0) - disk.radius) / approach;        // distance travelled to contact
+        if (s < -contact_tol / approach) return inf;          // already past the face: only a post can be hit
+        s = std::max(s, static_cast<T>(0.0));
+
+        // contact point = center at contact, projected onto the line
+        const T cx = disk.center[0] + s*ux - side*disk.radius*nx;
+        const T cy = disk.center[1] + s*uy - side*disk.radius*ny;
+        const T ex = wall.p1[0] - wall.p0[0], ey = wall.p1[1] - wall.p0[1];
+        const T len = std::sqrt(ex*ex + ey*ey);
+        const T along = ((cx - wall.p0[0])*ex + (cy - wall.p0[1])*ey) / len;
+        if (along < -contact_tol || along > len + contact_tol) return inf;
+
+        if (s == static_cast<T>(0.0)) return static_cast<T>(0.0);
+        const T a = mu * g;
+        if (a <= static_cast<T>(0.0)) return s / v;
+        const T disc = v*v - static_cast<T>(2.0)*a*s;
+        if (disc < static_cast<T>(0.0)) return inf;            // stops before reaching it
+        return s / ((v + std::sqrt(disc)) / static_cast<T>(2.0));  // = (v - sqrt(disc)) / a, stable form
+    }
+
+    // 1c. Disk - fixed post: a disk-disk collision against a motionless partner.
+    T collision_disk_post(const Disk<T>& disk, const Post<T>& post) const {
+        Disk<T> fixed{-1, post.radius, static_cast<T>(1.0), post.center, {static_cast<T>(0.0), static_cast<T>(0.0)}};
+        return collision_disk_disk(disk, fixed);
     }
 
     // 2. Disk - Disk Collision
@@ -190,7 +254,8 @@ public:
     // 3. Resolve Collisions
     void resolve_collisions(const std::vector<CollisionEvent<T>>& collisions,
                             std::vector<Disk<T>>& disks,
-                            const std::unordered_map<std::string, std::array<T, 3>>& wall_lines) const 
+                            const std::vector<Wall<T>>& walls,
+                            const std::vector<Post<T>>& posts = {}) const
     {
         if (collisions.empty()) return;
 
@@ -204,9 +269,9 @@ public:
         for (const auto& c : collisions) {
             if (std::abs(c.time - min_time) >= eps_tol) continue;
 
-            if (c.is_disk_disk) {
+            if (c.kind == CollisionKind::DiskDisk) {
                 Disk<T>& diskA = disks[c.diskA_id];
-                Disk<T>& diskB = disks[c.diskB_id];
+                Disk<T>& diskB = disks[c.other_id];
 
                 T nx = diskB.center[0] - diskA.center[0];
                 T ny = diskB.center[1] - diskA.center[1];
@@ -231,20 +296,29 @@ public:
                 diskB.velocity[0] = vB_n_new * nx + vB_t * tx;
                 diskB.velocity[1] = vB_n_new * ny + vB_t * ty;
 
+            } else if (c.kind == CollisionKind::DiskPost) {
+                // Infinite-mass obstacle: reflect the normal velocity component.
+                Disk<T>& disk = disks[c.diskA_id];
+                const auto& post = posts[c.other_id];
+                T nx = disk.center[0] - post.center[0];
+                T ny = disk.center[1] - post.center[1];
+                T n_mag = std::sqrt(nx*nx + ny*ny);
+                nx /= n_mag; ny /= n_mag;
+                T v_n = disk.velocity[0]*nx + disk.velocity[1]*ny;
+                if (v_n < static_cast<T>(0.0)) {
+                    disk.velocity[0] -= static_cast<T>(2.0) * v_n * nx;
+                    disk.velocity[1] -= static_cast<T>(2.0) * v_n * ny;
+                }
             } else {
                 Disk<T>& disk = disks[c.diskA_id];
-                const auto& wall = wall_lines.at(c.wall_key);
-                
-                T a = wall[0], b = wall[1];
-                T n_mag = std::sqrt(a*a + b*b);
-                T nx = b / n_mag; T ny = a / n_mag;
-                T tx = -ny; T ty = nx;
+                const auto& wall = walls[c.other_id].line;
 
+                // Mirror the velocity across the wall: v -= 2 (v.n) n, n = (a, b)/|(a, b)|
+                T n_mag = std::sqrt(wall[0]*wall[0] + wall[1]*wall[1]);
+                T nx = wall[0] / n_mag, ny = wall[1] / n_mag;
                 T v_n = disk.velocity[0]*nx + disk.velocity[1]*ny;
-                T v_t = disk.velocity[0]*tx + disk.velocity[1]*ty;
-
-                disk.velocity[0] = v_n * nx - v_t * tx;
-                disk.velocity[1] = v_n * ny - v_t * ty;
+                disk.velocity[0] -= static_cast<T>(2.0) * v_n * nx;
+                disk.velocity[1] -= static_cast<T>(2.0) * v_n * ny;
             }
         }
     }

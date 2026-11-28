@@ -33,6 +33,12 @@ public:
         return d.id;
     }
 
+    // Geometry: drop the default infinite table sides, then add solid wall
+    // segments and fixed posts (e.g. a pitch with goal mouths and nets).
+    void clearWalls() { table.walls.clear(); table.posts.clear(); }
+    void addWall(double x0, double y0, double x1, double y1) { table.add_wall_segment(x0, y0, x1, y1); }
+    void addPost(double x, double y, double radius) { table.add_post(x, y, radius); }
+
     int diskCount() const { return static_cast<int>(table.disks.size()); }
 
     // Kick disk `index` with power in [0, 1] (fraction of max_velocity) and
@@ -82,6 +88,9 @@ EMSCRIPTEN_BINDINGS(collision_engine) {
         .constructor<double, double, double, double, double>()
         .function("addDisk", &WebTable::addDisk)
         .function("diskCount", &WebTable::diskCount)
+        .function("clearWalls", &WebTable::clearWalls)
+        .function("addWall", &WebTable::addWall)
+        .function("addPost", &WebTable::addPost)
         .function("shoot", &WebTable::shoot)
         .function("state", &WebTable::state)
         .function("setPosition", &WebTable::setPosition)

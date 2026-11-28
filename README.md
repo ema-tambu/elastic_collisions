@@ -18,17 +18,22 @@ It finds the minimum time to the next collision event (disk-disk or disk-wall) a
 
 ## Play it in the browser
 
-`web/` contains an interactive version: click a disk, aim with the mouse (the arrow length sets the power), click again to shoot.
-The same C++ engine, compiled to WebAssembly, solves the whole shot exactly, event by event.
+`web/` contains a two-player disk football game: 5 disks per team plus a ball, two goals, first to 3 goals wins.
+Players take turns. Click one of your disks, aim with the mouse (the arrow length sets the power), then click again to shoot.
+
+The same C++ engine, compiled to WebAssembly, solves each shot exactly, event by event.
 Between two events every disk moves in a straight line with constant deceleration `mu*g`, so the browser evaluates the exact closed-form position at every frame. Nothing is time-stepped.
+Goals are scored at the exact instant the ball is wholly over the line.
+The pitch uses the engine's wall segments (side walls, goal nets) and fixed posts at the goal mouths.
 
 ```bash
 # needs the Emscripten SDK on PATH (source emsdk_env.sh)
 ./build_web.sh                    # -> web/engine.js (wasm embedded)
 python3 -m http.server -d web     # then open http://localhost:8000
+firebase deploy --only hosting    # publish (config in firebase.json)
 ```
 
-Opening `web/index.html` directly from disk also works, since the wasm binary is embedded in `engine.js`.
+`web/engine.js` is committed, so the game runs without Emscripten. Rebuild it after changing the C++ engine.
 
 ## Tests
 
@@ -36,9 +41,10 @@ Opening `web/index.html` directly from disk also works, since the wasm binary is
 g++ -O2 -std=c++20 -Iinclude -Iexternal tests/stress_test.cpp -o stress
 ./stress 5000 1          # random shots on the game layout
 ./stress 3000 1 packed   # adversarial layout: touching rack, Newton's cradle, disk on a wall
+./stress 5000 1 football # the game pitch: wall segments, goal nets, posts
 ```
 
-The stress test fires random kicks and samples the exact trajectories between events. It checks that disks never overlap or leave the table, that energy never increases, and that every shot comes to rest.
+The stress test fires random kicks and samples the exact trajectories between events. It checks that disks never overlap or penetrate a wall or post, that energy never increases, and that every shot comes to rest.
 
 ## Project Structure
 

@@ -43,7 +43,38 @@ h1 {
   margin: 0;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+  flex: 1 1 260px;
+  text-align: right;
 }
+h1 { flex: 1 1 200px; }
+
+.scoreboard {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 15px;
+}
+.scoreboard .score {
+  font-size: 26px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+.scoreboard .sep { color: var(--muted); margin: 0 8px; font-weight: 400; }
+.side {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  transition: color 0.2s, border-color 0.2s;
+}
+.side .dot { width: 10px; height: 10px; border-radius: 50%; }
+.side.red .dot { background: #e8604c; }
+.side.blue .dot { background: #4c8de8; }
+.side.to-play { color: var(--text); border-color: #4a5664; }
 
 #stage { position: relative; }
 

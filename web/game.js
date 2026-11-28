@@ -1,38 +1,53 @@
-// Elastic Collisions — interactive front end.
+// Elastic Collisions — disk football.
 //
 // Physics: the C++ engine (compiled to WebAssembly, see build_web.sh) solves a
 // whole shot exactly, event by event, and returns the state at every collision.
 // Between two events each disk moves in a straight line with constant friction
 // deceleration a = mu*g, so the renderer evaluates the exact closed-form
-// position at every frame — no time-stepping, no accumulated error.
+// position at every frame — no time-stepping, no accumulated error. Goals are
+// detected the same way: the exact instant the ball wholly crosses a goal line.
 "use strict";
 
 // ---------------------------------------------------------------------------
-// Level (fixed for now): the "free kick" layout of examples/game_4.ini
+// Rules & pitch
 // ---------------------------------------------------------------------------
-const LEVEL = {
-  table: { width: 10, height: 5, maxVelocity: 10 },   // m, m, m/s at full power
-  physics: { mu: 0.1, g: 9.80665 },
-  disks: [
-    { x:  0.0, y:  0.01, r: 0.15, m: 0.5, team: "ball" },
-    { x: -2.0, y:  0.0,  r: 0.2,  m: 1.0, team: "left" },
-    { x: -2.0, y:  1.5,  r: 0.2,  m: 1.0, team: "left" },
-    { x: -2.0, y: -1.5,  r: 0.2,  m: 1.0, team: "left" },
-    { x:  2.0, y:  0.22, r: 0.2,  m: 1.0, team: "right" },
-    { x:  2.0, y: -0.22, r: 0.2,  m: 1.0, team: "right" },
-    { x:  4.0, y:  0.0,  r: 0.2,  m: 1.0, team: "right" },
-  ],
-};
+const GOALS_TO_WIN = 3;
 
-const TEAM_COLORS = {
-  ball:  { fill: "#f4f1ea", edge: "#9c978c", trail: "#ffffff" },
-  left:  { fill: "#e8604c", edge: "#8f2f22", trail: "#ff8a75" },
-  right: { fill: "#4c8de8", edge: "#1f4e8f", trail: "#7fb3ff" },
+const PITCH = {
+  halfW: 5,        // field is 10 x 6 m
+  halfH: 3,
+  goalHalf: 0.75,  // goal mouth 1.5 m
+  goalDepth: 0.5,  // net depth (also the cushion width)
+  postR: 0.06,
 };
+const PHYSICS = { mu: 0.15, g: 9.80665, maxVelocity: 9 };   // m/s at 100 % power
+
+const BALL = { r: 0.15, m: 0.5 };
+const PLAYER = { r: 0.2, m: 1.0 };
+
+// Kick-off formation for the left team (mirrored for the right team).
+const FORMATION = [
+  [-4.4, 0.0],               // keeper
+  [-3.0, 1.3], [-3.0, -1.3], // defenders
+  [-1.5, 0.7], [-1.5, -0.7], // forwards
+];
+
+const TEAMS = [
+  { name: "Red",  side: -1, fill: "#e8604c", edge: "#8f2f22", trail: "#ff8a75" },
+  { name: "Blue", side:  1, fill: "#4c8de8", edge: "#1f4e8f", trail: "#7fb3ff" },
+];
+const BALL_STYLE = { fill: "#f4f1ea", edge: "#9c978c", trail: "#ffffff" };
+
+// Disk 0 is the ball, 1..5 Red, 6..10 Blue.
+const DISKS = [{ team: -1, r: BALL.r, m: BALL.m, home: [0, 0] }];
+TEAMS.forEach((team, t) => FORMATION.forEach(([x, y]) =>
+  DISKS.push({ team: t, r: PLAYER.r, m: PLAYER.m, home: [-team.side * x, y] })));
+const N = DISKS.length;
+const A_FRIC = PHYSICS.mu * PHYSICS.g;
 
 const ARROW_MAX = 2.0;       // arrow length (m, from the disk edge) at 100 % power
-const RAIL = 0.32;           // cushion width drawn around the table (m)
 const DRAG_THRESHOLD = 6;    // px of movement that turns a press into a drag-shot
+const PAUSE_AFTER_GOAL = 1200;  // ms before the kick-off formation comes back
 
 // ---------------------------------------------------------------------------
 // DOM
@@ -41,8 +56,9 @@ const canvas = document.getElementById("table");
 const ctx = canvas.getContext("2d");
 const el = (id) => document.getElementById(id);
 const ui = {
-  status: el("status"), shots: el("stat-shots"), time: el("stat-time"),
-  events: el("stat-events"), energy: el("stat-energy"), info: el("engine-info"),
+  status: el("status"), info: el("engine-info"),
+  score: [el("score-0"), el("score-1")], side: [el("side-0"), el("side-1")],
+  time: el("stat-time"), events: el("stat-events"), energy: el("stat-energy"),
   skip: el("btn-skip"), trails: el("btn-trails"), reset: el("btn-reset"),
 };
 
@@ -51,45 +67,70 @@ const ui = {
 // ---------------------------------------------------------------------------
 let engine = null;            // wasm module
 let table = null;             // engine Table instance
-const N = LEVEL.disks.length;
-const A_FRIC = LEVEL.physics.mu * LEVEL.physics.g;
 
-let mode = "loading";         // loading | idle | aiming | rolling
+// mode: loading | idle | aiming | rolling | pause (after a goal) | over
+let mode = "loading";
 let speed = 1;
 let showTrails = true;
-let shots = 0;
 
-// Current positions/velocities as flat arrays [x0, y0, x1, y1, ...]
-const pos = new Float64Array(2 * N);
+let score = [0, 0];
+let turn = 0;                 // team to play
+let kickoffTeam = 0;          // alternates between matches
+let banner = null;            // { title, sub, born, sticky }
+let pauseUntil = 0;
+
+const pos = new Float64Array(2 * N);   // [x0, y0, x1, y1, ...]
 const vel = new Float64Array(2 * N);
 
-// Shot playback
-let shot = null;              // { rec: Float64Array, n, t0, tEnd, seg, simT }
-let trails = [];              // per disk: array of [x, y] event points
+let shot = null;              // { rec, stride, n, t0, tEnd, seg, simT, goal, goalShown, shooter }
+let trails = [];              // per disk: [[x, y], ...] at events
 let flashes = [];             // { x, y, r, born }
 let frameNow = 0;             // timestamp of the frame being computed (rAF clock)
 
-// Aiming
 let aim = null;               // { disk, started, downX, downY, dragged, leftDisk, power, angle, dir }
 let hover = -1;
-let mouse = { x: 0, y: 0, inside: false };   // world coordinates
-
-// View transform (world metres -> CSS pixels)
-let view = { scale: 1, ox: 0, oy: 0, cssW: 0, cssH: 0 };
+let mouse = { x: 0, y: 0 };   // world coordinates
+let view = { scale: 1, ox: 0, oy: 0, cssW: 0, cssH: 0, dpr: 1 };
 
 // ---------------------------------------------------------------------------
-// Engine
+// Engine setup
 // ---------------------------------------------------------------------------
-function newTable() {
+function buildTable() {
   if (table) table.delete();
-  const { width, height, maxVelocity } = LEVEL.table;
-  table = new engine.Table(width, height, maxVelocity, LEVEL.physics.mu, LEVEL.physics.g);
-  LEVEL.disks.forEach((d, i) => {
-    table.addDisk(d.x, d.y, d.r, d.m);
-    pos[2 * i] = d.x; pos[2 * i + 1] = d.y;
+  const { halfW: X, halfH: Y, goalHalf: G, goalDepth: D, postR } = PITCH;
+  table = new engine.Table(2 * X, 2 * Y, PHYSICS.maxVelocity, PHYSICS.mu, PHYSICS.g);
+  table.clearWalls();
+  table.addWall(-X, Y, X, Y);
+  table.addWall(-X, -Y, X, -Y);
+  for (const s of [-1, 1]) {
+    table.addWall(s * X, G, s * X, Y);            // side walls either side of the mouth
+    table.addWall(s * X, -Y, s * X, -G);
+    table.addWall(s * X, G, s * (X + D), G);      // the net: two sides and the back
+    table.addWall(s * (X + D), G, s * (X + D), -G);
+    table.addWall(s * (X + D), -G, s * X, -G);
+    table.addPost(s * X, G, postR);               // posts cap the exposed wall ends
+    table.addPost(s * X, -G, postR);
+  }
+  DISKS.forEach((d) => table.addDisk(d.home[0], d.home[1], d.r, d.m));
+}
+
+function kickoffFormation() {
+  DISKS.forEach((d, i) => {
+    table.setPosition(i, d.home[0], d.home[1]);
+    pos[2 * i] = d.home[0]; pos[2 * i + 1] = d.home[1];
   });
   vel.fill(0);
-  shot = null; trails = []; flashes = []; shots = 0;
+  shot = null; trails = []; flashes = [];
+}
+
+function newMatch() {
+  if (!engine) return;
+  buildTable();
+  score = [0, 0];
+  turn = kickoffTeam;
+  kickoffTeam = 1 - kickoffTeam;
+  banner = null; aim = null;
+  kickoffFormation();
   setMode("idle");
 }
 
@@ -99,20 +140,44 @@ function fire(diskIndex, power, angleDeg) {
   const ms = performance.now() - t0;
   const stride = 1 + 4 * N;
   const n = rec.length / stride;
-  shot = { rec, stride, n, t0: rec[0], tEnd: rec[(n - 1) * stride] - rec[0], seg: 0, simT: 0 };
+  shot = { rec, stride, n, t0: rec[0], tEnd: rec[(n - 1) * stride] - rec[0],
+           seg: 0, simT: 0, goal: findGoal(rec, stride, n), goalShown: false,
+           shooter: DISKS[diskIndex].team };
   trails = Array.from({ length: N }, (_, i) => [[rec[1 + 4 * i], rec[2 + 4 * i]]]);
   flashes = [];
-  shots++;
   ui.info.textContent =
     `Last shot solved exactly by the C++ engine: ${n - 1} events, ` +
-    `${shot.tEnd.toFixed(3)} s of motion, in ${ms.toFixed(2)} ms.`;
+    `${shot.tEnd.toFixed(2)} s of motion, in ${ms.toFixed(2)} ms.`;
   setMode("rolling");
+}
+
+// First instant the ball is wholly over a goal line (|x| = halfW + r), found
+// analytically on each straight segment between events. Right goal -> Red
+// scores (team 0), left goal -> Blue (team 1); own goals count the same way.
+function findGoal(rec, stride, n) {
+  const line = PITCH.halfW + BALL.r;
+  for (let k = 0; k < n; k++) {
+    const b = k * stride;
+    const x = rec[b + 1], vx = rec[b + 3], vy = rec[b + 4];
+    const tRel = rec[b] - rec[0];
+    if (Math.abs(x) >= line) return { time: tRel, team: x > 0 ? 0 : 1 };
+    const v = Math.hypot(vx, vy);
+    if (v === 0 || vx === 0) continue;
+    const ux = vx / v;
+    const span = Math.min(k + 1 < n ? rec[b + stride] - rec[b] : Infinity, v / A_FRIC);
+    const xEnd = x + (v * span - 0.5 * A_FRIC * span * span) * ux;
+    if (Math.abs(xEnd) >= line) {
+      const dNeed = (Math.sign(xEnd) * line - x) / ux;          // path length to the line
+      const disc = Math.max(0, v * v - 2 * A_FRIC * dNeed);
+      return { time: tRel + dNeed / ((v + Math.sqrt(disc)) / 2), team: xEnd > 0 ? 0 : 1 };
+    }
+  }
+  return null;
 }
 
 // Exact state at shot time `t` (seconds since the kick), written into pos/vel.
 function evaluate(t) {
   const { rec, stride, n } = shot;
-  // advance the segment pointer, spawning flashes / trail points for crossed events
   while (shot.seg + 1 < n && rec[(shot.seg + 1) * stride] - shot.t0 <= t) {
     shot.seg++;
     onEvent(shot.seg);
@@ -137,6 +202,7 @@ function evaluate(t) {
 // whose velocity jumped (i.e. took part in the collision).
 function onEvent(k) {
   const { rec, stride } = shot;
+  const dt = rec[k * stride] - rec[(k - 1) * stride];
   for (let i = 0; i < N; i++) {
     const o = k * stride + 1 + 4 * i;
     const x = rec[o], y = rec[o + 1];
@@ -145,14 +211,38 @@ function onEvent(k) {
     // exact velocity just before the event, propagated from the previous record
     const p = (k - 1) * stride + 1 + 4 * i;
     const pv = Math.hypot(rec[p + 2], rec[p + 3]);
-    const dt = rec[k * stride] - rec[(k - 1) * stride];
     const vBefore = Math.max(0, pv - A_FRIC * dt);
     let bx = 0, by = 0;
     if (pv > 0) { bx = rec[p + 2] / pv * vBefore; by = rec[p + 3] / pv * vBefore; }
     if (Math.hypot(rec[o + 2] - bx, rec[o + 3] - by) > 1e-6) {
-      flashes.push({ x, y, r: LEVEL.disks[i].r, born: frameNow });
+      flashes.push({ x, y, r: DISKS[i].r, born: frameNow });
     }
   }
+}
+
+function endOfShot() {
+  vel.fill(0);
+  const goal = shot.goal;
+  if (goal) {
+    if (score[goal.team] >= GOALS_TO_WIN) {
+      banner = { title: `${TEAMS[goal.team].name} wins`, sub: `${score[0]} – ${score[1]}`, born: frameNow, sticky: true };
+      setMode("over");
+    } else {
+      turn = 1 - goal.team;                 // the team that conceded kicks off
+      pauseUntil = frameNow + PAUSE_AFTER_GOAL;
+      setMode("pause");
+    }
+  } else {
+    turn = 1 - turn;
+    setMode("idle");
+  }
+}
+
+function scoreGoal(goal) {
+  score[goal.team]++;
+  shot.goalShown = true;
+  const own = shot.shooter !== goal.team ? " (own goal)" : "";
+  banner = { title: "Goal", sub: `${TEAMS[goal.team].name}${own} · ${score[0]} – ${score[1]}`, born: frameNow, sticky: false };
 }
 
 // ---------------------------------------------------------------------------
@@ -164,23 +254,25 @@ function toWorld(evt) {
   return { x: (px - view.ox) / view.scale, y: -(py - view.oy) / view.scale, px, py };
 }
 
+// Disk of the team to play under the pointer (the ball can't be kicked directly).
 function diskAt(x, y) {
   let best = -1, bestD = Infinity;
   for (let i = 0; i < N; i++) {
+    if (DISKS[i].team !== turn) continue;
     const d = Math.hypot(x - pos[2 * i], y - pos[2 * i + 1]);
-    const grab = LEVEL.disks[i].r + 0.08;               // a little forgiving
-    if (d < grab && d < bestD) { best = i; bestD = d; }
+    if (d < DISKS[i].r + 0.08 && d < bestD) { best = i; bestD = d; }
   }
   return best;
 }
 
 function updateAim() {
-  const i = aim.disk, cx = pos[2 * i], cy = pos[2 * i + 1], r = LEVEL.disks[i].r;
+  const i = aim.disk, cx = pos[2 * i], cy = pos[2 * i + 1], r = DISKS[i].r;
   const dx = mouse.x - cx, dy = mouse.y - cy, dist = Math.hypot(dx, dy);
   if (dist > r) aim.leftDisk = true;
   if (!aim.leftDisk || dist < 1e-9) {
-    // just selected: the arrow pops out horizontally and waits for the mouse
-    aim.dir = [1, 0];
+    // just selected: the arrow pops out horizontally (towards the opponent's
+    // goal) and waits for the mouse
+    aim.dir = [-TEAMS[turn].side, 0];
     aim.power = 0;
   } else {
     aim.dir = [dx / dist, dy / dist];
@@ -208,7 +300,7 @@ function releaseShot() {
 
 canvas.addEventListener("pointermove", (e) => {
   const w = toWorld(e);
-  mouse = { x: w.x, y: w.y, inside: true };
+  mouse = { x: w.x, y: w.y };
   if (mode === "aiming") {
     if (e.buttons && Math.hypot(w.px - aim.downX, w.py - aim.downY) > DRAG_THRESHOLD) aim.dragged = true;
     updateAim();
@@ -218,12 +310,12 @@ canvas.addEventListener("pointermove", (e) => {
   }
 });
 
-canvas.addEventListener("pointerleave", () => { mouse.inside = false; hover = -1; });
+canvas.addEventListener("pointerleave", () => { hover = -1; });
 
 canvas.addEventListener("pointerdown", (e) => {
   if (e.button !== 0) return;
   const w = toWorld(e);
-  mouse = { x: w.x, y: w.y, inside: true };
+  mouse = { x: w.x, y: w.y };
   if (mode === "idle") {
     const i = diskAt(w.x, w.y);
     if (i >= 0) { canvas.setPointerCapture(e.pointerId); startAim(i, w); }
@@ -234,7 +326,7 @@ canvas.addEventListener("pointerdown", (e) => {
   }
 });
 
-canvas.addEventListener("pointerup", (e) => {
+canvas.addEventListener("pointerup", () => {
   if (mode === "aiming" && aim.dragged) { updateAim(); releaseShot(); }
 });
 
@@ -247,7 +339,6 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && mode === "aiming") cancelAim();
   else if (e.key === " " && mode === "rolling") { e.preventDefault(); skip(); }
   else if (e.key === "t" || e.key === "T") toggleTrails();
-  else if ((e.key === "r" || e.key === "R") && engine) newTable();
 });
 
 document.querySelectorAll(".speed button").forEach((b) => {
@@ -258,7 +349,9 @@ document.querySelectorAll(".speed button").forEach((b) => {
 });
 ui.skip.addEventListener("click", skip);
 ui.trails.addEventListener("click", toggleTrails);
-ui.reset.addEventListener("click", () => engine && newTable());
+ui.reset.addEventListener("click", () => {
+  if (mode === "over" || score[0] + score[1] === 0 || confirm("Abandon this match and start a new one?")) newMatch();
+});
 
 function skip() {
   if (mode !== "rolling") return;
@@ -275,18 +368,21 @@ function toggleTrails() {
 function setMode(m) {
   mode = m;
   ui.skip.disabled = m !== "rolling";
-  if (m !== "idle") { hover = -1; canvas.style.cursor = m === "aiming" ? "crosshair" : "default"; }
-  else canvas.style.cursor = "default";
+  ui.reset.textContent = m === "over" ? "New match" : "Restart";
+  if (m !== "idle") hover = -1;
+  canvas.style.cursor = m === "aiming" ? "crosshair" : "default";
 }
 
 // ---------------------------------------------------------------------------
 // Rendering
 // ---------------------------------------------------------------------------
+const EXT_X = PITCH.halfW + PITCH.goalDepth;   // drawn extents (field + cushion)
+const EXT_Y = PITCH.halfH + PITCH.goalDepth;
+
 function resize() {
-  const { width: W, height: H } = LEVEL.table;
   const cssW = canvas.parentElement.clientWidth;
-  const cssH = Math.min(cssW * (H + 2 * RAIL) / (W + 2 * RAIL), window.innerHeight * 0.72);
-  const scale = Math.min(cssW / (W + 2 * RAIL), cssH / (H + 2 * RAIL));
+  const cssH = Math.min(cssW * EXT_Y / EXT_X, window.innerHeight * 0.72);
+  const scale = Math.min(cssW / (2 * EXT_X), cssH / (2 * EXT_Y));
   const dpr = window.devicePixelRatio || 1;
   canvas.style.height = cssH + "px";
   canvas.width = Math.round(cssW * dpr);
@@ -294,36 +390,76 @@ function resize() {
   view = { scale, ox: cssW / 2, oy: cssH / 2, cssW, cssH, dpr };
 }
 
-// world -> canvas pixel helpers (y axis up in world, down on screen)
+// world -> CSS pixel helpers (y axis up in world, down on screen)
 const sx = (x) => view.ox + x * view.scale;
 const sy = (y) => view.oy - y * view.scale;
 const sl = (l) => l * view.scale;
 
-function drawTable() {
-  const { width: W, height: H } = LEVEL.table;
+function rectW(x0, y0, x1, y1) {   // world rectangle -> canvas rect path
+  ctx.rect(sx(Math.min(x0, x1)), sy(Math.max(y0, y1)), sl(Math.abs(x1 - x0)), sl(Math.abs(y1 - y0)));
+}
+
+function drawPitch() {
+  const { halfW: X, halfH: Y, goalHalf: G, goalDepth: D, postR } = PITCH;
   ctx.fillStyle = "#14181d";
   ctx.fillRect(0, 0, view.cssW, view.cssH);
 
-  // rail
-  roundRect(sx(-W / 2 - RAIL), sy(H / 2 + RAIL), sl(W + 2 * RAIL), sl(H + 2 * RAIL), sl(0.22));
+  // cushion
+  roundRect(sx(-EXT_X), sy(EXT_Y), sl(2 * EXT_X), sl(2 * EXT_Y), sl(0.3));
   ctx.fillStyle = "#3b2a1e";
   ctx.fill();
 
   // felt
-  const g = ctx.createRadialGradient(sx(0), sy(0), sl(0.5), sx(0), sy(0), sl(W * 0.62));
+  const g = ctx.createRadialGradient(sx(0), sy(0), sl(0.5), sx(0), sy(0), sl(X * 1.2));
   g.addColorStop(0, "#2f8a55");
   g.addColorStop(1, "#1d6a3f");
   ctx.fillStyle = g;
-  ctx.fillRect(sx(-W / 2), sy(H / 2), sl(W), sl(H));
+  ctx.beginPath(); rectW(-X, -Y, X, Y); ctx.fill();
 
-  // pitch markings (decorative)
-  ctx.strokeStyle = "rgba(255,255,255,0.13)";
+  // nets
+  for (const s of [-1, 1]) {
+    ctx.save();
+    ctx.beginPath(); rectW(s * X, -G, s * (X + D), G); ctx.clip();
+    ctx.fillStyle = "#1a4a31";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,0.16)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let k = -20; k <= 20; k++) {
+      const o = k * 0.12;
+      ctx.moveTo(sx(s * X), sy(-G + o)); ctx.lineTo(sx(s * (X + D)), sy(-G + o + D));
+      ctx.moveTo(sx(s * X), sy(G - o)); ctx.lineTo(sx(s * (X + D)), sy(G - o - D));
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // markings
+  ctx.strokeStyle = "rgba(255,255,255,0.22)";
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.moveTo(sx(0), sy(H / 2)); ctx.lineTo(sx(0), sy(-H / 2));
+  ctx.moveTo(sx(0), sy(Y)); ctx.lineTo(sx(0), sy(-Y));
   ctx.moveTo(sx(0.9), sy(0)); ctx.arc(sx(0), sy(0), sl(0.9), 0, Math.PI * 2);
+  for (const s of [-1, 1]) {
+    ctx.moveTo(sx(s * X), sy(1.6)); ctx.lineTo(sx(s * (X - 1.2)), sy(1.6));
+    ctx.lineTo(sx(s * (X - 1.2)), sy(-1.6)); ctx.lineTo(sx(s * X), sy(-1.6));
+  }
   ctx.stroke();
+  // goal lines (brighter)
+  ctx.strokeStyle = "rgba(255,255,255,0.5)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (const s of [-1, 1]) { ctx.moveTo(sx(s * X), sy(G)); ctx.lineTo(sx(s * X), sy(-G)); }
+  ctx.stroke();
+
+  // posts
+  ctx.fillStyle = "#f4f1ea";
+  for (const s of [-1, 1]) for (const t of [-1, 1]) {
+    ctx.beginPath(); ctx.arc(sx(s * X), sy(t * G), Math.max(2.5, sl(postR)), 0, Math.PI * 2); ctx.fill();
+  }
 }
+
+function styleOf(i) { return DISKS[i].team < 0 ? BALL_STYLE : TEAMS[DISKS[i].team]; }
 
 function drawTrails() {
   if (!showTrails || !shot) return;
@@ -334,16 +470,14 @@ function drawTrails() {
     const cx = pos[2 * i], cy = pos[2 * i + 1];
     const last = pts[pts.length - 1];
     if (pts.length < 2 && Math.hypot(cx - last[0], cy - last[1]) < 1e-6) continue;
-    ctx.strokeStyle = TEAM_COLORS[LEVEL.disks[i].team].trail;
+    ctx.strokeStyle = styleOf(i).trail;
     ctx.globalAlpha = 0.55;
     ctx.lineWidth = Math.max(1.5, sl(0.035));
-    ctx.setLineDash([]);
     ctx.beginPath();
     ctx.moveTo(sx(pts[0][0]), sy(pts[0][1]));
     for (let k = 1; k < pts.length; k++) ctx.lineTo(sx(pts[k][0]), sy(pts[k][1]));
     ctx.lineTo(sx(cx), sy(cy));
     ctx.stroke();
-    // bounce points
     ctx.globalAlpha = 0.8;
     ctx.fillStyle = ctx.strokeStyle;
     for (let k = 1; k < pts.length; k++) {
@@ -367,11 +501,11 @@ function drawFlashes(now) {
 }
 
 function drawDisks() {
+  const canPlay = mode === "idle" || mode === "aiming";
   for (let i = 0; i < N; i++) {
-    const d = LEVEL.disks[i], c = TEAM_COLORS[d.team];
+    const d = DISKS[i], c = styleOf(i);
     const x = sx(pos[2 * i]), y = sy(pos[2 * i + 1]), r = sl(d.r);
 
-    // shadow
     ctx.fillStyle = "rgba(0,0,0,0.28)";
     ctx.beginPath(); ctx.arc(x + r * 0.12, y + r * 0.16, r, 0, Math.PI * 2); ctx.fill();
 
@@ -387,22 +521,22 @@ function drawDisks() {
       ctx.strokeStyle = selected ? "#f2b84b" : "rgba(255,255,255,0.85)";
       ctx.lineWidth = 2;
       ctx.beginPath(); ctx.arc(x, y, r + 3, 0, Math.PI * 2); ctx.stroke();
+    } else if (canPlay && d.team === turn && !aim) {
+      // quiet marker on the disks of the team to play
+      ctx.strokeStyle = "rgba(255,255,255,0.28)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(x, y, r + 3, 0, Math.PI * 2); ctx.stroke();
     }
   }
 }
 
-function powerColor(p) {
-  // green -> amber -> red
-  const h = 130 - 130 * p;
-  return `hsl(${h}, 85%, 58%)`;
-}
+function powerColor(p) { return `hsl(${130 - 130 * p}, 85%, 58%)`; }   // green -> red
 
 function drawAim(now) {
   if (mode !== "aiming" || !aim) return;
-  const i = aim.disk, r = LEVEL.disks[i].r;
+  const i = aim.disk, r = DISKS[i].r;
   const cx = pos[2 * i], cy = pos[2 * i + 1];
 
-  // power range guide
   ctx.setLineDash([4, 6]);
   ctx.strokeStyle = "rgba(255,255,255,0.18)";
   ctx.lineWidth = 1;
@@ -425,11 +559,10 @@ function drawAim(now) {
   const x0 = cx + ux * r, y0 = cy + uy * r;
   const x1 = x0 + ux * len, y1 = y0 + uy * len;
   const head = Math.min(sl(0.22), sl(len) * 0.6);
-  const width = Math.max(3, sl(0.06));
 
   ctx.strokeStyle = color;
   ctx.fillStyle = color;
-  ctx.lineWidth = width;
+  ctx.lineWidth = Math.max(3, sl(0.06));
   ctx.lineCap = "round";
   const hx = sx(x1) - ux * head, hy = sy(y1) + uy * head;   // base of the head (screen)
   ctx.beginPath(); ctx.moveTo(sx(x0), sy(y0)); ctx.lineTo(hx, hy); ctx.stroke();
@@ -453,6 +586,33 @@ function drawAim(now) {
   }
 }
 
+function drawBanner(now) {
+  if (!banner) return;
+  const age = now - banner.born;
+  const life = 2200;
+  if (!banner.sticky && age > life) { banner = null; return; }
+  const fadeIn = Math.min(1, age / 180);
+  const fadeOut = banner.sticky ? 1 : Math.min(1, (life - age) / 400);
+  ctx.globalAlpha = Math.max(0, Math.min(fadeIn, fadeOut));
+  const cx = view.ox, cy = view.oy;
+  ctx.font = "650 30px system-ui, sans-serif";
+  const w1 = ctx.measureText(banner.title).width;
+  ctx.font = "500 15px system-ui, sans-serif";
+  const w2 = ctx.measureText(banner.sub).width;
+  const w = Math.max(w1, w2) + 56;
+  ctx.fillStyle = "rgba(12,16,20,0.78)";
+  roundRect(cx - w / 2, cy - 42, w, 84, 12); ctx.fill();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#fff";
+  ctx.font = "650 30px system-ui, sans-serif";
+  ctx.fillText(banner.title, cx, cy - 11);
+  ctx.fillStyle = "#b9c2cb";
+  ctx.font = "500 15px system-ui, sans-serif";
+  ctx.fillText(banner.sub, cx, cy + 22);
+  ctx.globalAlpha = 1;
+}
+
 function roundRect(x, y, w, h, r) {
   ctx.beginPath();
   ctx.moveTo(x + r, y);
@@ -465,23 +625,29 @@ function roundRect(x, y, w, h, r) {
 
 function kineticEnergy() {
   let e = 0;
-  for (let i = 0; i < N; i++) e += 0.5 * LEVEL.disks[i].m * (vel[2 * i] ** 2 + vel[2 * i + 1] ** 2);
+  for (let i = 0; i < N; i++) e += 0.5 * DISKS[i].m * (vel[2 * i] ** 2 + vel[2 * i + 1] ** 2);
   return e;
 }
 
 function updateHud() {
-  ui.shots.textContent = shots;
+  ui.score[0].textContent = score[0];
+  ui.score[1].textContent = score[1];
+  const playing = mode === "idle" || mode === "aiming";
+  ui.side[0].classList.toggle("to-play", playing && turn === 0);
+  ui.side[1].classList.toggle("to-play", playing && turn === 1);
   ui.energy.textContent = kineticEnergy().toFixed(3) + " J";
-  if (shot) {
-    ui.time.textContent = shot.simT.toFixed(2) + " s";
-    ui.events.textContent = `${shot.seg} / ${shot.n - 1}`;
-  }
-  if (mode === "idle") ui.status.textContent = "Click a disk to aim";
+  ui.time.textContent = shot ? shot.simT.toFixed(2) + " s" : "–";
+  ui.events.textContent = shot ? `${shot.seg} / ${shot.n - 1}` : "–";
+
+  const team = TEAMS[turn].name;
+  if (mode === "idle") ui.status.textContent = `${team} to play — pick one of your disks`;
   else if (mode === "aiming") {
     ui.status.textContent = aim.leftDisk
-      ? `Aiming — power ${Math.round(aim.power * 100)}%, ${((aim.angle + 360) % 360).toFixed(1)}° · click to shoot`
+      ? `${team} aiming — power ${Math.round(aim.power * 100)}%, ${((aim.angle + 360) % 360).toFixed(1)}° · click to shoot`
       : "Move the mouse out of the disk to aim · click the disk again to cancel";
   } else if (mode === "rolling") ui.status.textContent = `Rolling at ${speed}× — Space to skip`;
+  else if (mode === "pause") ui.status.textContent = `Kick-off: ${team}`;
+  else if (mode === "over") ui.status.textContent = `Full time — ${TEAMS[score[0] > score[1] ? 0 : 1].name} wins ${score[0]}–${score[1]}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -497,15 +663,20 @@ function frame(now) {
   if (mode === "rolling") {
     shot.simT = Math.min(shot.tEnd, shot.simT + dt * speed);
     evaluate(shot.simT);
-    if (shot.simT >= shot.tEnd) { vel.fill(0); setMode("idle"); }
+    if (shot.goal && !shot.goalShown && shot.simT >= shot.goal.time) scoreGoal(shot.goal);
+    if (shot.simT >= shot.tEnd) endOfShot();
+  } else if (mode === "pause" && now >= pauseUntil) {
+    kickoffFormation();
+    setMode("idle");
   }
 
   ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
-  drawTable();
+  drawPitch();
   drawTrails();
   drawFlashes(now);
   drawDisks();
   drawAim(now);
+  drawBanner(now);
   if (mode !== "loading") updateHud();
 
   requestAnimationFrame(frame);
@@ -513,12 +684,12 @@ function frame(now) {
 
 window.addEventListener("resize", resize);
 resize();
-LEVEL.disks.forEach((d, i) => { pos[2 * i] = d.x; pos[2 * i + 1] = d.y; });
+DISKS.forEach((d, i) => { pos[2 * i] = d.home[0]; pos[2 * i + 1] = d.home[1]; });
 requestAnimationFrame(frame);
 
 if (typeof createEngine !== "function") {
   ui.status.textContent = "engine.js not found — build it with ./build_web.sh";
 } else {
-  createEngine().then((m) => { engine = m; newTable(); })
+  createEngine().then((m) => { engine = m; newMatch(); })
     .catch((err) => { ui.status.textContent = "Failed to load engine: " + err; console.error(err); });
 }

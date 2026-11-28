@@ -24,7 +24,8 @@ public:
     T eps_tolerance;
     
     std::vector<Disk<T>> disks;
-    std::unordered_map<std::string, std::array<T, 3>> wall_lines;
+    std::vector<Wall<T>> walls;   // the 4 infinite table sides by default
+    std::vector<Post<T>> posts;   // fixed round obstacles (goal posts)
     CollisionEngine<T> collision_engine;
 
     // --- CSV Recording Variables ---
@@ -96,10 +97,24 @@ public:
         top = height / static_cast<T>(2.0);
 
         // a, b, c representing ax + by + c = 0
-        wall_lines["top"]    = {static_cast<T>(0.0), static_cast<T>(1.0), -top};
-        wall_lines["bottom"] = {static_cast<T>(0.0), static_cast<T>(1.0), -bottom};
-        wall_lines["left"]   = {static_cast<T>(1.0), static_cast<T>(0.0), -left};
-        wall_lines["right"]  = {static_cast<T>(1.0), static_cast<T>(0.0), -right};
+        walls.push_back({"top",    {static_cast<T>(0.0), static_cast<T>(1.0), -top}});
+        walls.push_back({"bottom", {static_cast<T>(0.0), static_cast<T>(1.0), -bottom}});
+        walls.push_back({"left",   {static_cast<T>(1.0), static_cast<T>(0.0), -left}});
+        walls.push_back({"right",  {static_cast<T>(1.0), static_cast<T>(0.0), -right}});
+    }
+
+    // Solid wall segment between two points (replaces nothing: call
+    // walls.clear() first to drop the default infinite sides).
+    void add_wall_segment(T x0, T y0, T x1, T y1, const std::string& key = "") {
+        T a = y1 - y0, b = x0 - x1;           // normal of the direction (x1-x0, y1-y0)
+        T L = std::sqrt(a*a + b*b);
+        a /= L; b /= L;
+        Wall<T> w{key, {a, b, -(a*x0 + b*y0)}, true, {x0, y0}, {x1, y1}};
+        walls.push_back(w);
+    }
+
+    void add_post(T x, T y, T radius) {
+        posts.push_back({{x, y}, radius});
     }
 
     void add_disk(const Disk<T>& disk) {
@@ -149,9 +164,15 @@ public:
 
             // Only check wall collisions if disk i is actually moving
             if (v_norm >= eps_tolerance) {
-                for (const auto& [key, line] : wall_lines) {
-                    T t = collision_engine.collision_disk_line(disks[i], line);
-                    collisions.push_back({t, false, static_cast<int>(i), -1, key});
+                for (size_t w = 0; w < walls.size(); ++w) {
+                    T t = walls[w].bounded
+                        ? collision_engine.collision_disk_segment(disks[i], walls[w])
+                        : collision_engine.collision_disk_line(disks[i], walls[w].line);
+                    collisions.push_back({t, CollisionKind::DiskWall, static_cast<int>(i), static_cast<int>(w)});
+                }
+                for (size_t p = 0; p < posts.size(); ++p) {
+                    T t = collision_engine.collision_disk_post(disks[i], posts[p]);
+                    collisions.push_back({t, CollisionKind::DiskPost, static_cast<int>(i), static_cast<int>(p)});
                 }
             }
 
@@ -165,7 +186,7 @@ public:
                 }
 
                 T t = collision_engine.collision_disk_disk(disks[i], disks[j]);
-                collisions.push_back({t, true, static_cast<int>(i), static_cast<int>(j), ""});
+                collisions.push_back({t, CollisionKind::DiskDisk, static_cast<int>(i), static_cast<int>(j)});
             }
         }
         return collisions;
@@ -271,7 +292,7 @@ public:
             advance_system_dt(min_time);
             global_time += min_time;
             
-            collision_engine.resolve_collisions(collisions, disks, wall_lines);
+            collision_engine.resolve_collisions(collisions, disks, walls, posts);
             record_state(); // Record state exactly at this collision event
             
             energy_history.push_back(system_energy());
