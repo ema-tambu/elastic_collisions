@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#14181d">
   <title>Elastic Collisions — Disk Football</title>
-  <meta name="description" content="Two-player disk football on an exact, event-driven physics engine (C++ compiled to WebAssembly).">
+  <meta name="description" content="Disk football for two players or against a self-taught AI, on an exact, event-driven physics engine (C++ compiled to WebAssembly).">
   <link rel="icon" href="icon.png">
   <link rel="stylesheet" href="style.css">
 </head>
@@ -14,9 +14,9 @@
     <header>
       <h1>Elastic Collisions</h1>
       <div class="scoreboard" aria-label="Score">
-        <span id="side-0" class="side red"><span class="dot"></span>Red</span>
+        <span id="side-0" class="side red"><span class="dot"></span>Red<span id="tag-0" class="tag"></span></span>
         <span class="score"><span id="score-0">0</span><span class="sep">–</span><span id="score-1">0</span></span>
-        <span id="side-1" class="side blue">Blue<span class="dot"></span></span>
+        <span id="side-1" class="side blue"><span id="tag-1" class="tag"></span>Blue<span class="dot"></span></span>
       </div>
       <p id="status" aria-live="polite">Loading engine…</p>
     </header>
@@ -32,6 +32,16 @@
         <div><dt>Kinetic energy</dt><dd id="stat-energy">0.000 J</dd></div>
       </dl>
       <div class="controls">
+        <div class="opponent">
+          <select id="opponent" aria-label="Opponent" title="Play a friend on this screen, or the AI">
+            <option value="human">2 players</option>
+            <option value="best">vs AI</option>
+          </select>
+          <select id="human-side" aria-label="Your team" hidden>
+            <option value="0">You: Red</option>
+            <option value="1">You: Blue</option>
+          </select>
+        </div>
         <div class="speed" role="group" aria-label="Playback speed">
           <button data-speed="0.25">¼×</button>
           <button data-speed="0.5">½×</button>
@@ -61,15 +71,17 @@
         <div class="settings-actions">
           <button type="submit">Apply &amp; new match</button>
           <button type="button" id="settings-defaults">Defaults</button>
-          <span class="muted">In collisions only the mass <em>ratio</em> player : ball matters. A kick sets the disk's speed directly.</span>
+          <span class="muted">In collisions only the mass <em>ratio</em> player : ball matters. A kick sets the disk's speed directly.
+            Matches against the AI always use the defaults, the values it learned with.</span>
         </div>
       </form>
     </details>
 
     <footer>
       <p>
-        Two players, one screen. Take turns flicking one of your own disks into the ball; first to
-        3 goals wins.
+        Play a friend on one screen, or the AI. Take turns flicking one of your own disks into the
+        ball; first to 3 goals wins. The AI is a neural network that learned the game by playing
+        millions of matches against itself (reinforcement learning, on the same physics engine).
         <span class="for-mouse">Click a disk, aim with the mouse (arrow length = power; the mouse can
         leave the pitch), click again to shoot — or drag and release. <kbd>Esc</kbd> cancels.</span>
         <span class="for-touch">Tap a disk, then touch and drag to aim (arrow length = power) and lift
@@ -77,10 +89,15 @@
         upright, Red defends the bottom goal.</span>
       </p>
       <p id="engine-info" class="muted"></p>
+      <p class="muted">
+        Exact event-driven physics in C++, compiled to WebAssembly ·
+        <a href="https://github.com/ema-tambu/elastic_collisions" target="_blank" rel="noopener">source code on GitHub</a>
+      </p>
     </footer>
   </main>
 
   <script src="engine.js"></script>
+  <script src="ai.js"></script>
   <script src="game.js"></script>
 </body>
 </html>

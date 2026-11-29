@@ -41,7 +41,8 @@ function loadSettings() {
     return out;
   } catch { return { ...DEFAULT_SETTINGS }; }
 }
-let settings = loadSettings();
+let userSettings = loadSettings();
+let settings = userSettings;      // in force for the current match (the AI plays with the defaults)
 
 // Kick-off formation for the left team (mirrored for the right team).
 const FORMATION = [
@@ -82,6 +83,7 @@ const ui = {
   score: [el("score-0"), el("score-1")], side: [el("side-0"), el("side-1")],
   time: el("stat-time"), events: el("stat-events"), energy: el("stat-energy"),
   skip: el("btn-skip"), trails: el("btn-trails"), reset: el("btn-reset"), sound: el("btn-sound"),
+  opponent: el("opponent"), humanSide: el("human-side"), tag: [el("tag-0"), el("tag-1")],
 };
 
 // ---------------------------------------------------------------------------
@@ -177,12 +179,40 @@ function setSound(on) {
 }
 
 // ---------------------------------------------------------------------------
+// Opponent: another person on the same screen, or the trained AI (ai.js).
+// ---------------------------------------------------------------------------
+const OPPONENT_KEY = "elastic-collisions-opponent";
+let opponent = (() => {
+  try {
+    const o = JSON.parse(localStorage.getItem(OPPONENT_KEY) || "{}");
+    return { level: o.level && o.level !== "human" ? "best" : "human", humanTeam: o.humanTeam === 1 ? 1 : 0 };
+  } catch { return { level: "human", humanTeam: 0 }; }
+})();
+let aiPlays = [false, false];  // per team, for the current match
+let aiNet = null;              // network of the current match's AI, once loaded
+let aiError = null;
+let matchId = 0;
+// The AI's move is shown like a human one: the chosen disk lights up, the
+// arrow grows to the chosen power, then it shoots (ms).
+const AI_THINK = 450, AI_GROW = 550, AI_HOLD = 300;
+
+const vsAI = () => opponent.level !== "human";
+function teamName(t) {
+  if (!vsAI()) return TEAMS[t].name;
+  return `${TEAMS[t].name} (${aiPlays[t] ? "AI" : "you"})`;
+}
+function winnerTitle(t) {
+  if (!vsAI()) return `${TEAMS[t].name} wins`;
+  return aiPlays[t] ? "The AI wins" : "You win";
+}
+
+// ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
 let engine = null;            // wasm module
 let table = null;             // engine Table instance
 
-// mode: loading | idle | aiming | rolling | pause (after a goal) | over
+// mode: loading | idle | aiming | ai (the AI aims) | rolling | pause (after a goal) | over
 let mode = "loading";
 let speed = 1;
 let showTrails = true;
@@ -247,6 +277,15 @@ function kickoffFormation() {
 
 function newMatch() {
   if (!engine) return;
+  const id = ++matchId;
+  aiPlays = [0, 1].map((t) => vsAI() && t !== opponent.humanTeam);
+  aiNet = null; aiError = null;
+  if (vsAI()) {
+    AI.load(opponent.level)
+      .then((net) => { if (id === matchId) aiNet = net; })
+      .catch((err) => { if (id === matchId) aiError = err; console.error(err); });
+  }
+  settings = vsAI() ? { ...DEFAULT_SETTINGS } : userSettings;
   buildTable();
   score = [0, 0];
   turn = kickoffTeam;
@@ -254,6 +293,50 @@ function newMatch() {
   banner = null; aim = null;
   kickoffFormation();
   setMode("idle");
+  updateTags();
+}
+
+// The network sees the pitch as the team to play: own disks, the opponent's,
+// the ball, normalised, x mirrored for Blue so that it always attacks +x;
+// plus a kick-off flag. Same as observe() in rl/football.py.
+function observe(team) {
+  const s = team === 0 ? 1 : -1, ex = PITCH.halfW + PITCH.goalDepth, ey = PITCH.halfH;
+  const P = FORMATION.length;
+  const order = [];
+  for (let k = 0; k < P; k++) order.push(1 + P * team + k);
+  for (let k = 0; k < P; k++) order.push(1 + P * (1 - team) + k);
+  order.push(0);
+  const obs = new Float32Array(2 * order.length + 1);
+  order.forEach((i, k) => { obs[2 * k] = s * pos[2 * i] / ex; obs[2 * k + 1] = pos[2 * i + 1] / ey; });
+  obs[obs.length - 1] = kickoffPending ? 1 : 0;
+  return obs;
+}
+
+function startAiMove(now) {
+  const obs = observe(turn);
+  const [player, p, a] = AI.act(aiNet, obs);
+  const disk = 1 + FORMATION.length * turn + player;
+  const power = (p + 1) * 0.05;                      // 5 %, 10 %, ... 100 %
+  const canonical = 3 * a;                           // degrees, attacking +x
+  const angle = turn === 0 ? canonical : ((180 - canonical) % 360 + 360) % 360;
+  const rad = angle * Math.PI / 180;
+  aim = { disk, started: now, downX: 0, downY: 0, dragged: false, leftDisk: false,
+          power: 0, angle, dir: [Math.cos(rad), Math.sin(rad)], ai: { power, t0: now } };
+  if (window.AI_LOG) window.AI_LOG.push({ turn, kickoff: kickoffPending, pos: Array.from(pos),
+                                          obs: Array.from(obs), action: [player, p, a], disk, power, angle });
+  setMode("ai");
+}
+
+function stepAiMove(now) {
+  const t = now - aim.ai.t0;
+  const g = Math.min(1, Math.max(0, (t - AI_THINK) / AI_GROW));
+  aim.leftDisk = t >= AI_THINK;
+  aim.power = aim.ai.power * (1 - Math.pow(1 - g, 3));
+  if (t >= AI_THINK + AI_GROW + AI_HOLD) {
+    const { disk, angle } = aim, power = aim.ai.power;
+    aim = null;
+    fire(disk, power, angle);
+  }
 }
 
 function fire(diskIndex, power, angleDeg) {
@@ -367,7 +450,7 @@ function endOfShot() {
     setMode("pause");
   } else if (goal) {
     if (score[goal.team] >= GOALS_TO_WIN) {
-      banner = { title: `${TEAMS[goal.team].name} wins`, sub: `${score[0]} – ${score[1]}`, born: frameNow, sticky: true };
+      banner = { title: winnerTitle(goal.team), sub: `${score[0]} – ${score[1]}`, born: frameNow, sticky: true };
       setMode("over");
     } else {
       turn = 1 - goal.team;                 // the team that conceded kicks off
@@ -383,13 +466,13 @@ function endOfShot() {
 function scoreGoal(goal) {
   shot.goalShown = true;
   if (shot.kickoff) {
-    banner = { title: "No goal", sub: `Straight in from the kick-off · ${TEAMS[1 - shot.shooter].name} kicks off`,
+    banner = { title: "No goal", sub: `Straight in from the kick-off · ${teamName(1 - shot.shooter)} kicks off`,
                born: frameNow, sticky: false };
     return;
   }
   score[goal.team]++;
   const own = shot.shooter !== goal.team ? " (own goal)" : "";
-  banner = { title: "Goal", sub: `${TEAMS[goal.team].name}${own} · ${score[0]} – ${score[1]}`, born: frameNow, sticky: false };
+  banner = { title: "Goal", sub: `${teamName(goal.team)}${own} · ${score[0]} – ${score[1]}`, born: frameNow, sticky: false };
 }
 
 // ---------------------------------------------------------------------------
@@ -445,6 +528,7 @@ function startAim(i, w) {
 }
 
 function cancelAim() { aim = null; setMode("idle"); }
+const humanToPlay = () => mode === "idle" && !aiPlays[turn];
 
 const INTERACTIVE = "button, input, select, textarea, summary, label, a, details";
 
@@ -466,7 +550,7 @@ window.addEventListener("pointermove", (e) => {
   if (mode === "aiming") {
     if (e.buttons && Math.hypot(w.px - aim.downX, w.py - aim.downY) > DRAG_THRESHOLD) aim.dragged = true;
     updateAim();
-  } else if (mode === "idle" && e.target === canvas && e.pointerType === "mouse") {
+  } else if (humanToPlay() && e.target === canvas && e.pointerType === "mouse") {
     hover = diskAt(w.x, w.y);
     canvas.style.cursor = hover >= 0 ? "pointer" : "default";
   }
@@ -482,7 +566,7 @@ window.addEventListener("pointerdown", (e) => {
   if (!onCanvas && (mode !== "aiming" || e.target.closest?.(INTERACTIVE))) return;
   const w = toWorld(e);
   mouse = { x: w.x, y: w.y };
-  if (mode === "idle" && onCanvas) {
+  if (humanToPlay() && onCanvas) {
     const i = diskAt(w.x, w.y, e.pointerType);
     if (i >= 0) { canvas.setPointerCapture(e.pointerId); startAim(i, w); }
   } else if (mode === "aiming") {
@@ -552,12 +636,35 @@ settingsForm.addEventListener("submit", (e) => {
   for (const k of Object.keys(DEFAULT_SETTINGS)) next[k] = parseFloat(settingsForm.elements[k].value);
   const inMatch = score[0] + score[1] > 0 && mode !== "over";
   if (inMatch && !confirm("Applying the settings starts a new match. Continue?")) return;
-  settings = next;
-  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* private mode */ }
+  userSettings = next;
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(userSettings)); } catch { /* private mode */ }
   newMatch();
 });
 document.getElementById("settings-defaults").addEventListener("click", () => showSettings(DEFAULT_SETTINGS));
-showSettings(settings);
+showSettings(userSettings);
+
+// Opponent and side pickers: a change starts a new match.
+function updateTags() {
+  [0, 1].forEach((t) => { ui.tag[t].textContent = vsAI() ? (aiPlays[t] ? "AI" : "you") : ""; });
+  ui.side.forEach((s) => s.classList.toggle("vs-ai", vsAI()));
+  ui.humanSide.hidden = !vsAI();
+}
+function setOpponent(next) {
+  const inMatch = score[0] + score[1] > 0 && mode !== "over";
+  if (inMatch && !confirm("This starts a new match. Continue?")) {
+    ui.opponent.value = opponent.level; ui.humanSide.value = String(opponent.humanTeam);
+    return;
+  }
+  opponent = next;
+  try { localStorage.setItem(OPPONENT_KEY, JSON.stringify(opponent)); } catch { /* private mode */ }
+  newMatch();
+  updateTags();
+}
+ui.opponent.value = opponent.level;
+ui.humanSide.value = String(opponent.humanTeam);
+ui.opponent.addEventListener("change", () => setOpponent({ ...opponent, level: ui.opponent.value }));
+ui.humanSide.addEventListener("change", () => setOpponent({ ...opponent, humanTeam: +ui.humanSide.value }));
+updateTags();
 
 function skip() {
   if (mode !== "rolling") return;
@@ -722,7 +829,7 @@ function drawFlashes(now) {
 }
 
 function drawDisks() {
-  const canPlay = mode === "idle" || mode === "aiming";
+  const canPlay = humanToPlay() || mode === "aiming";
   for (let i = 0; i < N; i++) {
     const d = DISKS[i], c = styleOf(i);
     const x = sx(pos[2 * i]), y = sy(pos[2 * i + 1]), r = sl(d.r);
@@ -757,7 +864,7 @@ function drawDisks() {
 function powerColor(p) { return `hsl(${130 - 130 * p}, 85%, 58%)`; }   // green -> red
 
 function drawAim(now) {
-  if (mode !== "aiming" || !aim) return;
+  if ((mode !== "aiming" && mode !== "ai") || !aim) return;
   const i = aim.disk, r = DISKS[i].r;
   const cx = pos[2 * i], cy = pos[2 * i + 1];
 
@@ -866,15 +973,19 @@ function kineticEnergy() {
 function updateHud() {
   ui.score[0].textContent = score[0];
   ui.score[1].textContent = score[1];
-  const playing = mode === "idle" || mode === "aiming";
+  const playing = mode === "idle" || mode === "aiming" || mode === "ai";
   ui.side[0].classList.toggle("to-play", playing && turn === 0);
   ui.side[1].classList.toggle("to-play", playing && turn === 1);
   ui.energy.textContent = kineticEnergy().toFixed(3) + " J";
   ui.time.textContent = shot ? shot.simT.toFixed(2) + " s" : "–";
   ui.events.textContent = shot ? `${shot.seg} / ${shot.n - 1}` : "–";
 
-  const team = TEAMS[turn].name;
-  if (mode === "idle") ui.status.textContent = kickoffPending
+  const team = teamName(turn);
+  if (mode === "idle" && aiPlays[turn]) ui.status.textContent = aiError
+    ? "Could not load the AI — check the connection and press Restart" : `${team} is loading…`;
+  else if (mode === "ai") ui.status.textContent = aim.leftDisk
+    ? `${team} shoots — power ${Math.round(aim.ai.power * 100)}%, ${aim.angle.toFixed(0)}°` : `${team} is thinking…`;
+  else if (mode === "idle") ui.status.textContent = kickoffPending
     ? `${team} to kick off — a goal straight from the kick-off doesn't count`
     : `${team} to play — ${touchUI ? "tap" : "pick"} one of your disks`;
   else if (mode === "aiming") {
@@ -886,7 +997,7 @@ function updateHud() {
                       : "Move the mouse out of the disk to aim · click the disk again to cancel");
   } else if (mode === "rolling") ui.status.textContent = `Rolling at ${speed}× — Space to skip`;
   else if (mode === "pause") ui.status.textContent = `Kick-off: ${team}`;
-  else if (mode === "over") ui.status.textContent = `Full time — ${TEAMS[score[0] > score[1] ? 0 : 1].name} wins ${score[0]}–${score[1]}`;
+  else if (mode === "over") ui.status.textContent = `Full time — ${winnerTitle(score[0] > score[1] ? 0 : 1)} ${score[0]}–${score[1]}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -907,6 +1018,10 @@ function frame(now) {
   } else if (mode === "pause" && now >= pauseUntil) {
     kickoffFormation();
     setMode("idle");
+  } else if (mode === "idle" && aiPlays[turn] && aiNet) {
+    startAiMove(now);
+  } else if (mode === "ai") {
+    stepAiMove(now);
   }
 
   sound.frameCount = 0;

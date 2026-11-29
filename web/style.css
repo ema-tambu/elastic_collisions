@@ -75,6 +75,13 @@ h1 { flex: 1 1 200px; }
 .side.red .dot { background: #e8604c; }
 .side.blue .dot { background: #4c8de8; }
 .side.to-play { color: var(--text); border-color: #4a5664; }
+.side .tag {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.side .tag:empty { display: none; }
 
 #stage { position: relative; }
 
@@ -125,6 +132,20 @@ html.aiming, html.aiming body { touch-action: none; overscroll-behavior: none; }
 }
 
 .controls { display: flex; gap: 8px; flex-wrap: wrap; }
+.opponent { display: flex; gap: 8px; }
+select {
+  font: inherit;
+  font-size: 14px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 5px 8px;
+  cursor: pointer;
+}
+select:hover { background: #252c34; }
+select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+select[hidden] { display: none; }
 .speed { display: flex; }
 .speed button { border-radius: 0; margin-left: -1px; }
 .speed button:first-child { border-radius: 7px 0 0 7px; margin-left: 0; }
@@ -167,6 +188,8 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 footer { margin-top: 14px; color: var(--muted); font-size: 14px; }
 footer p { margin: 4px 0; }
+footer a { color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
+footer a:hover { color: var(--text); }
 .muted { color: #6c7782; font-size: 13px; }
 
 kbd {
@@ -181,6 +204,7 @@ kbd {
   .for-touch { display: inline; }
   .for-mouse { display: none; }
   button { padding: 8px 14px; }           /* finger-sized targets */
+  select { padding: 8px 10px; }
 }
 
 /* phones */
@@ -200,6 +224,8 @@ kbd {
   .stats dd { font-size: 15px; }
   .controls { width: 100%; }
   .controls > button { flex: 1 1 auto; }
+  .opponent { flex: 1 1 100%; }
+  .opponent select { flex: 1 1 auto; }
   footer { font-size: 13px; }
 }
 
