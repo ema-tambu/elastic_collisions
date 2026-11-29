@@ -109,6 +109,8 @@ class LeagueCallback(BaseCallback):
         members = ["random", "heuristic"] + _thin(own, self.a.max_pool)
         for p in peers:
             members += _thin(p, self.a.max_pool)
+        for pattern in self.a.fixed or []:                 # frozen outside opponents
+            members += sorted(glob.glob(pattern))
         probs = {m: 0.0 for m in members}
         pfsp = np.array([(1.0 - self._rate(m)) ** 2 for m in members]) + 1e-3
         mass = 1.0
@@ -177,6 +179,7 @@ def main():
     ap.add_argument("--eval-every", type=int, default=5_000_000)
     ap.add_argument("--eval-points", type=int, default=400)
     ap.add_argument("--eval-ref", action="append", help="extra fixed opponent (.zip) for evaluation")
+    ap.add_argument("--fixed", action="append", help="glob of frozen models added to the league (PFSP-weighted)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default="cpu")      # the MLP is tiny: CPU is usually faster
     args = ap.parse_args()
