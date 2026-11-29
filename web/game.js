@@ -211,6 +211,8 @@ function winnerTitle(t) {
 // ---------------------------------------------------------------------------
 let engine = null;            // wasm module
 let table = null;             // engine Table instance
+let aiTable = null;           // a second one the AI tries its kicks on
+let aiSearch = null;          // the AI's search in progress (a generator)
 
 // mode: loading | idle | aiming | ai (the AI aims) | rolling | pause (after a goal) | over
 let mode = "loading";
@@ -244,25 +246,32 @@ let view = { scale: 1, ox: 0, oy: 0, cssW: 0, cssH: 0, vw: 0, vh: 0, dpr: 1, rot
 // ---------------------------------------------------------------------------
 // Engine setup
 // ---------------------------------------------------------------------------
+function makeEngineTable() {
+  const { halfW: X, halfH: Y, goalHalf: G, goalDepth: D, postR } = PITCH;
+  const t = new engine.Table(2 * X, 2 * Y, settings.maxVelocity, settings.mu, G_ACC);
+  t.clearWalls();
+  t.addWall(-X, Y, X, Y);
+  t.addWall(-X, -Y, X, -Y);
+  for (const s of [-1, 1]) {
+    t.addWall(s * X, G, s * X, Y);            // side walls either side of the mouth
+    t.addWall(s * X, -Y, s * X, -G);
+    t.addWall(s * X, G, s * (X + D), G);      // the net: two sides and the back
+    t.addWall(s * (X + D), G, s * (X + D), -G);
+    t.addWall(s * (X + D), -G, s * X, -G);
+    t.addPost(s * X, G, postR);               // posts cap the exposed wall ends
+    t.addPost(s * X, -G, postR);
+  }
+  DISKS.forEach((d) => t.addDisk(d.home[0], d.home[1], d.r, d.m));
+  return t;
+}
+
 function buildTable() {
   if (table) table.delete();
-  const { halfW: X, halfH: Y, goalHalf: G, goalDepth: D, postR } = PITCH;
+  if (aiTable) { aiTable.delete(); aiTable = null; }
   buildDisks();
   A_FRIC = settings.mu * G_ACC;
-  table = new engine.Table(2 * X, 2 * Y, settings.maxVelocity, settings.mu, G_ACC);
-  table.clearWalls();
-  table.addWall(-X, Y, X, Y);
-  table.addWall(-X, -Y, X, -Y);
-  for (const s of [-1, 1]) {
-    table.addWall(s * X, G, s * X, Y);            // side walls either side of the mouth
-    table.addWall(s * X, -Y, s * X, -G);
-    table.addWall(s * X, G, s * (X + D), G);      // the net: two sides and the back
-    table.addWall(s * (X + D), G, s * (X + D), -G);
-    table.addWall(s * (X + D), -G, s * X, -G);
-    table.addPost(s * X, G, postR);               // posts cap the exposed wall ends
-    table.addPost(s * X, -G, postR);
-  }
-  DISKS.forEach((d) => table.addDisk(d.home[0], d.home[1], d.r, d.m));
+  table = makeEngineTable();
+  if (vsAI()) aiTable = makeEngineTable();      // the AI's scratch table for its lookahead
 }
 
 function kickoffFormation() {
@@ -290,7 +299,7 @@ function newMatch() {
   score = [0, 0];
   turn = kickoffTeam;
   kickoffTeam = 1 - kickoffTeam;
-  banner = null; aim = null;
+  banner = null; aim = null; aiSearch = null;
   kickoffFormation();
   setMode("idle");
   updateTags();
@@ -299,7 +308,7 @@ function newMatch() {
 // The network sees the pitch as the team to play: own disks, the opponent's,
 // the ball, normalised, x mirrored for Blue so that it always attacks +x;
 // plus a kick-off flag. Same as observe() in rl/football.py.
-function observe(team) {
+function observeAt(p, team, kickoff) {
   const s = team === 0 ? 1 : -1, ex = PITCH.halfW + PITCH.goalDepth, ey = PITCH.halfH;
   const P = FORMATION.length;
   const order = [];
@@ -307,27 +316,60 @@ function observe(team) {
   for (let k = 0; k < P; k++) order.push(1 + P * (1 - team) + k);
   order.push(0);
   const obs = new Float32Array(2 * order.length + 1);
-  order.forEach((i, k) => { obs[2 * k] = s * pos[2 * i] / ex; obs[2 * k + 1] = pos[2 * i + 1] / ey; });
-  obs[obs.length - 1] = kickoffPending ? 1 : 0;
+  order.forEach((i, k) => { obs[2 * k] = s * p[2 * i] / ex; obs[2 * k + 1] = p[2 * i + 1] / ey; });
+  obs[obs.length - 1] = kickoff ? 1 : 0;
   return obs;
+}
+const observe = (team) => observeAt(pos, team, kickoffPending);
+
+// One kick on the AI's scratch table, in the canonical frame (the kicking team
+// sits in Red's slots and attacks +x). Same rules as a real kick.
+function aiSimulate(world, kickoff, player, power, angle) {
+  for (let i = 0; i < N; i++) aiTable.setPosition(i, world[2 * i], world[2 * i + 1]);
+  const rec = aiTable.shoot(1 + player, power, angle);
+  const stride = 1 + 4 * N, n = rec.length / stride;
+  const goal = findGoal(rec, stride, n);
+  if (goal) return kickoff ? { foul: true } : { goal: goal.team };
+  let missed = true;
+  for (let k = 0; k < n && missed; k++) missed = rec[k * stride + 3] === 0 && rec[k * stride + 4] === 0;
+  const st = aiTable.state(), p = new Float64Array(2 * N);
+  for (let i = 0; i < N; i++) { p[2 * i] = st[1 + 4 * i]; p[2 * i + 1] = st[2 + 4 * i]; }
+  return { goal: null, obs: observeAt(p, 1, false), missed };
 }
 
 function startAiMove(now) {
   const obs = observe(turn);
-  const [player, p, a] = AI.act(aiNet, obs);
-  const disk = 1 + FORMATION.length * turn + player;
-  const power = (p + 1) * 0.05;                      // 5 %, 10 %, ... 100 %
-  const canonical = 3 * a;                           // degrees, attacking +x
-  const angle = turn === 0 ? canonical : ((180 - canonical) % 360 + 360) % 360;
-  const rad = angle * Math.PI / 180;
-  aim = { disk, started: now, downX: 0, downY: 0, dragged: false, leftDisk: false,
-          power: 0, angle, dir: [Math.cos(rad), Math.sin(rad)], ai: { power, t0: now } };
-  if (window.AI_LOG) window.AI_LOG.push({ turn, kickoff: kickoffPending, pos: Array.from(pos),
-                                          obs: Array.from(obs), action: [player, p, a], disk, power, angle });
+  const home = new Float64Array(2 * N);
+  DISKS.forEach((d, i) => { home[2 * i] = d.home[0]; home[2 * i + 1] = d.home[1]; });
+  const foulValue = -AI.vTrue(aiNet, observeAt(home, 1, true));   // the opponent kicks off
+  aiSearch = { gen: AI.search(aiNet, obs, aiSimulate, foulValue, performance.now() + AI_MAX_SEARCH),
+               obs, t0: now, team: turn };
+  aim = null;
   setMode("ai");
 }
 
+const AI_BUDGET = 12;         // ms of search per frame: the page stays responsive
+const AI_MAX_SEARCH = 8000;   // ms: on slow devices the AI then plays its best kick so far
+
 function stepAiMove(now) {
+  if (aiSearch) {
+    const t = performance.now();
+    let r;
+    do r = aiSearch.gen.next(); while (!r.done && performance.now() - t < AI_BUDGET);
+    if (!r.done) return;
+    const { obs, team, t0 } = aiSearch;
+    aiSearch = null;
+    const [player, power, canonical] = r.value.kick;
+    const disk = 1 + FORMATION.length * team + player;
+    const angle = team === 0 ? canonical : ((180 - canonical) % 360 + 360) % 360;
+    const rad = angle * Math.PI / 180;
+    // the animation starts now; time already spent searching counts as thinking
+    const start = now - Math.min(now - t0, AI_THINK);
+    aim = { disk, started: start, downX: 0, downY: 0, dragged: false, leftDisk: false,
+            power: 0, angle, dir: [Math.cos(rad), Math.sin(rad)], ai: { power, t0: start } };
+    if (window.AI_LOG) window.AI_LOG.push({ turn: team, kickoff: kickoffPending, pos: Array.from(pos),
+      obs: Array.from(obs), kick: [player, power, canonical], disk, power, angle, sims: r.value.sims });
+  }
   const t = now - aim.ai.t0;
   const g = Math.min(1, Math.max(0, (t - AI_THINK) / AI_GROW));
   aim.leftDisk = t >= AI_THINK;
@@ -983,7 +1025,7 @@ function updateHud() {
   const team = teamName(turn);
   if (mode === "idle" && aiPlays[turn]) ui.status.textContent = aiError
     ? "Could not load the AI — check the connection and press Restart" : `${team} is loading…`;
-  else if (mode === "ai") ui.status.textContent = aim.leftDisk
+  else if (mode === "ai") ui.status.textContent = aim && aim.leftDisk
     ? `${team} shoots — power ${Math.round(aim.ai.power * 100)}%, ${aim.angle.toFixed(0)}°` : `${team} is thinking…`;
   else if (mode === "idle") ui.status.textContent = kickoffPending
     ? `${team} to kick off — a goal straight from the kick-off doesn't count`

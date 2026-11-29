@@ -30,7 +30,7 @@ On touch screens, tap a disk, then drag to aim and lift to shoot. On a phone hel
 Collisions make sounds, synthesised in the browser: different ones for disk on disk, disk on wall and disk on post. Press M to mute.
 A goal straight from the kick-off doesn't count: it's a foul, and the other team kicks off.
 The Settings panel adjusts player disk size and mass, ball mass, friction and kick speed. A change starts a new match.
-You can also play against an AI, as Red or Blue. It is a small neural network trained by self-play reinforcement learning on this same engine (`rl/` on the `rl` branch). It runs in the browser, from `web/ai.js` and the weights in `web/ai/`. Matches against the AI use the default settings.
+You can also play against an AI, as Red or Blue. Before each kick it tries a few hundred candidate kicks on a copy of the exact engine and keeps the best one; when nothing scores, it picks the kick that leaves you no open shot. Two small neural networks, trained by self-play reinforcement learning on the same engine (`rl/` on the `rl` branch), suggest the candidates and judge the positions. Everything runs in the browser (`web/ai.js`, weights in `web/ai/`). Matches against the AI use the default settings.
 
 The same C++ engine, compiled to WebAssembly, solves each shot exactly, event by event.
 Between two events every disk moves in a straight line with constant deceleration `mu*g`, so the browser evaluates the exact closed-form position at every frame. Nothing is time-stepped.
