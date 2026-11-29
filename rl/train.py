@@ -71,11 +71,18 @@ class LeagueCallback(BaseCallback):
         self.dir = os.path.join(args.league, args.name)
         os.makedirs(os.path.join(self.dir, "pool"), exist_ok=True)
         self.next_snapshot, self.next_eval, self.next_refresh = args.snapshot_every, 0, 0
-        self.best = -1.0
+        self.best_file = os.path.join(self.dir, "best_vs_heuristic.txt")
+        self.best = float(open(self.best_file).read()) if os.path.exists(self.best_file) else -1.0
         self.score = {}           # member -> [decayed points scored, decayed games]
         self.refs = {}            # extra fixed evaluation opponents: name -> agent
         for ref in args.eval_ref or []:
             self.refs[os.path.basename(ref).removesuffix(".zip")] = PolicyAgent(ref, deterministic=False)
+
+    def _on_training_start(self):
+        # also right when resuming: next snapshot on the grid, evaluate at once
+        t, every = self.num_timesteps, self.a.snapshot_every
+        self.next_snapshot = (t // every + 1) * every
+        self.next_eval = self.next_refresh = t
 
     # ------------------------------------------------------------------
     def _on_step(self) -> bool:
@@ -110,7 +117,7 @@ class LeagueCallback(BaseCallback):
         for p in peers:
             members += _thin(p, self.a.max_pool)
         for pattern in self.a.fixed or []:                 # frozen outside opponents
-            members += sorted(glob.glob(pattern))
+            members += _thin(sorted(glob.glob(pattern)), self.a.max_pool)
         probs = {m: 0.0 for m in members}
         pfsp = np.array([(1.0 - self._rate(m)) ** 2 for m in members]) + 1e-3
         mass = 1.0
@@ -151,6 +158,8 @@ class LeagueCallback(BaseCallback):
             if opp.name == "heuristic" and r["win"] > self.best:
                 self.best = r["win"]
                 self.model.save(os.path.join(self.dir, "best_vs_heuristic.zip"))
+                with open(self.best_file, "w") as f:
+                    f.write(str(self.best))
         self.logger.record("eval/seconds", time.time() - t)
         self.logger.dump(self.num_timesteps)
 
@@ -180,6 +189,7 @@ def main():
     ap.add_argument("--eval-points", type=int, default=400)
     ap.add_argument("--eval-ref", action="append", help="extra fixed opponent (.zip) for evaluation")
     ap.add_argument("--fixed", action="append", help="glob of frozen models added to the league (PFSP-weighted)")
+    ap.add_argument("--resume", help="snapshot (.zip) to continue from; --steps stays the total")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default="cpu")      # the MLP is tiny: CPU is usually faster
     args = ap.parse_args()
@@ -189,17 +199,27 @@ def main():
     import torch
     torch.set_num_threads(args.torch_threads)
     env = VecMonitor(BatchedSubprocVecEnv([make_env(i, 1000 * args.seed, args.draw_penalty) for i in range(args.envs)], args.workers))
-    model = PPO(
-        "MlpPolicy", env,
-        n_steps=args.n_steps, batch_size=args.batch_size, n_epochs=5,
-        learning_rate=(lambda progress: args.lr * progress) if args.lr_decay else args.lr, gamma=0.99, gae_lambda=0.95, clip_range=0.2, ent_coef=0.005,
-        policy_kwargs=dict(net_arch=dict(pi=[256, 256], vf=[256, 256])),
-        tensorboard_log=run, seed=args.seed, device=args.device, verbose=1,
-    )
+    lr = (lambda progress: args.lr * progress) if args.lr_decay else args.lr
+    if args.resume:
+        # same network, optimiser state and step count; the learning-rate
+        # schedule keeps decaying towards --steps
+        model = PPO.load(args.resume, env=env, device=args.device,
+                         custom_objects={"learning_rate": lr, "lr_schedule": lr},
+                         n_steps=args.n_steps, batch_size=args.batch_size, tensorboard_log=run)
+        print(f"resumed from {args.resume} at {model.num_timesteps:,} steps")
+    else:
+        model = PPO(
+            "MlpPolicy", env,
+            n_steps=args.n_steps, batch_size=args.batch_size, n_epochs=5,
+            learning_rate=lr, gamma=0.99, gae_lambda=0.95, clip_range=0.2, ent_coef=0.005,
+            policy_kwargs=dict(net_arch=dict(pi=[256, 256], vf=[256, 256])),
+            tensorboard_log=run, seed=args.seed, device=args.device, verbose=1,
+        )
     print(f"learner {args.name} (peers {args.peers}) in {args.league} | envs: {args.envs} on {args.workers} workers | params: "
           f"{sum(p.numel() for p in model.policy.parameters()):,}")
     cb = LeagueCallback(args)
-    model.learn(total_timesteps=args.steps, callback=cb, tb_log_name="ppo")
+    model.learn(total_timesteps=args.steps - model.num_timesteps, callback=cb, tb_log_name="ppo",
+                reset_num_timesteps=not args.resume)
     model.save(os.path.join(run, "final.zip"))
     env.close()
 

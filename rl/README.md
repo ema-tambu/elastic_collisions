@@ -12,6 +12,7 @@ Physics is the same exact C++ engine, called through pybind11.
 | `train.py` | one league learner: PPO (SB3), snapshots, opponent sampling, evaluation |
 | `vec_env.py` | multiprocess VecEnv with several environments per process |
 | `run_long.sh` | starts a learner in the background |
+| `export_web.py` | writes trained actors as float32 weights for the web game's "vs AI" mode (`web/ai/`) |
 | `test_football.py` | goal detection vs dense sampling, mirror symmetry, foul rule |
 
 **Observation** (23): own 5 disks, opponent 5 disks and ball `(x, y)` (normalised), plus a kick-off flag.

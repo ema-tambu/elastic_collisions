@@ -54,15 +54,56 @@ class HeuristicAgent:
                          int(np.argmin(np.abs((ANGLES - angle + 180) % 360 - 180)))])
 
 
-_POLICY_CACHE: dict = {}   # path -> policy, shared by all environments of a process
+class NumpyPolicy:
+    """The actor of a saved SB3 MlpPolicy, evaluated with numpy.
+
+    SB3's MlpPolicy is obs -> [Linear, tanh] x 2 -> action logits, split per
+    action head (player, power, angle). Loading only the weights takes
+    milliseconds (PPO.load rebuilds the whole algorithm), and a numpy forward
+    for one observation is ~10x faster than going through torch.
+    """
+
+    def __init__(self, path: str):
+        import io
+        import zipfile
+
+        import torch
+        with zipfile.ZipFile(path) as z:
+            sd = torch.load(io.BytesIO(z.read("policy.pth")), map_location="cpu", weights_only=True)
+        w = {k: v.numpy().astype(np.float64) for k, v in sd.items()}
+        self.layers = []
+        i = 0
+        while f"mlp_extractor.policy_net.{i}.weight" in w:
+            self.layers.append((w[f"mlp_extractor.policy_net.{i}.weight"].T.copy(),
+                                w[f"mlp_extractor.policy_net.{i}.bias"]))
+            i += 2                                   # Linear, Tanh, Linear, Tanh
+        self.head = (w["action_net.weight"].T.copy(), w["action_net.bias"])
+        self.splits = np.cumsum(ACTION_DIMS)[:-1]
+
+    def logits(self, obs):
+        h = np.asarray(obs, dtype=np.float64)
+        for W, b in self.layers:
+            h = np.tanh(h @ W + b)
+        return np.split(h @ self.head[0] + self.head[1], self.splits, axis=-1)
+
+    def act(self, obs, rng=None):
+        """Argmax per head, or a sample from each categorical if `rng` is given."""
+        out = []
+        for z in self.logits(obs):
+            if rng is None:
+                out.append(int(np.argmax(z)))
+            else:
+                c = np.cumsum(np.exp(z - z.max()))
+                out.append(min(int(np.searchsorted(c, rng.random() * c[-1], side="right")), len(c) - 1))
+        return np.array(out)
 
 
-def load_policy(path: str):
+_POLICY_CACHE: dict = {}   # path -> NumpyPolicy, shared by all environments of a process
+
+
+def load_policy(path: str) -> NumpyPolicy:
     if path not in _POLICY_CACHE:
-        from stable_baselines3 import PPO
-        policy = PPO.load(path, device="cpu").policy
-        policy.set_training_mode(False)
-        _POLICY_CACHE[path] = policy
+        _POLICY_CACHE[path] = NumpyPolicy(path)
     return _POLICY_CACHE[path]
 
 
@@ -74,15 +115,19 @@ def prune_policy_cache(keep):
 
 
 class PolicyAgent:
-    """Wraps a trained Stable-Baselines3 policy (or a path to a saved model)."""
+    """A trained policy: a path to a saved model (numpy forward), a
+    NumpyPolicy, or a live SB3 policy (the learner itself, during evaluation)."""
 
-    def __init__(self, policy, deterministic=False, name="policy"):
+    def __init__(self, policy, deterministic=False, name="policy", seed=None):
         if isinstance(policy, str):
             policy = load_policy(policy)
         self.policy = policy
         self.deterministic = deterministic
         self.name = name
+        self.rng = np.random.default_rng(seed)
 
     def act(self, obs):
+        if isinstance(self.policy, NumpyPolicy):
+            return self.policy.act(obs, None if self.deterministic else self.rng)
         action, _ = self.policy.predict(obs, deterministic=self.deterministic)
         return action
