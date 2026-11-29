@@ -66,6 +66,13 @@ def load_policy(path: str):
     return _POLICY_CACHE[path]
 
 
+def prune_policy_cache(keep):
+    """Drop cached policies whose path is not in `keep` (league members left the pool)."""
+    for path in list(_POLICY_CACHE):
+        if path not in keep:
+            del _POLICY_CACHE[path]
+
+
 class PolicyAgent:
     """Wraps a trained Stable-Baselines3 policy (or a path to a saved model)."""
 

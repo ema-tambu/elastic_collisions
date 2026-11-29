@@ -5,8 +5,9 @@ opponent drawn from a pool (random / heuristic / frozen snapshots of the
 learner). From the learner's point of view one step = its kick + the
 opponent's reply, so the opponent is just part of the dynamics.
 
-Episode = one point: it ends at the first goal (either side), or is truncated
-after `max_kicks` learner kicks. Kick-off team is random.
+Episode = one point: it ends at the first goal (either side), or as a draw
+after `max_kicks` learner kicks (penalised by `draw_penalty`, so stalling is
+never safe). Kick-off team is random.
 
 Reward (per learner step):
     +1 if the learner's team scores, -1 if the opponent scores (own goals count
@@ -22,56 +23,59 @@ import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
 
-from agents import HeuristicAgent, PolicyAgent, RandomAgent
+from agents import HeuristicAgent, PolicyAgent, RandomAgent, prune_policy_cache
 from football import ACTION_DIMS, HALF_W, OBS_DIM, SIDE, Match
 
 FIELD_LEN = 2 * HALF_W
 
 
 class OpponentPool:
-    """Opponents sampled per episode: the latest snapshot most of the time,
-    older snapshots to avoid forgetting, and the baselines occasionally."""
+    """Opponents sampled per episode from a categorical distribution over
+    named members: "random", "heuristic" or a snapshot path. The training
+    process (league) decides the probabilities and broadcasts them with
+    `set_opponents`; agents are built lazily and cached per process."""
 
-    def __init__(self, rng, p_latest=0.5, p_baseline=0.1, max_snapshots=20):
+    def __init__(self, rng):
         self.rng = rng
-        self.baselines = [RandomAgent(seed=int(rng.integers(1 << 31))), HeuristicAgent()]
-        self.snapshots: list[PolicyAgent] = []
-        self.p_latest, self.p_baseline, self.max_snapshots = p_latest, p_baseline, max_snapshots
+        self.random = RandomAgent(seed=int(rng.integers(1 << 31)))
+        self.agents = {"random": self.random, "heuristic": HeuristicAgent()}
+        self.names, self.probs = ["random", "heuristic"], np.array([0.7, 0.3])
 
     def reseed(self, rng):
         self.rng = rng
-        self.baselines[0].rng = np.random.default_rng(int(rng.integers(1 << 31)))
+        self.random.rng = np.random.default_rng(int(rng.integers(1 << 31)))
 
-    def add(self, path: str):
-        self.snapshots.append(PolicyAgent(path, deterministic=False, name=path))
-        self.snapshots = self.snapshots[-self.max_snapshots:]
+    def set(self, names, probs):
+        probs = np.asarray(probs, dtype=float)
+        self.names, self.probs = list(names), probs / probs.sum()
+        keep = set(self.names) | {"random", "heuristic"}
+        self.agents = {k: v for k, v in self.agents.items() if k in keep}
+        prune_policy_cache(keep)
 
     def sample(self):
-        if not self.snapshots:
-            return self.baselines[int(self.rng.random() < 0.3)]      # start: mostly random
-        u = self.rng.random()
-        if u < self.p_baseline:
-            return self.baselines[int(self.rng.integers(2))]
-        if u < self.p_baseline + self.p_latest or len(self.snapshots) == 1:
-            return self.snapshots[-1]
-        return self.snapshots[int(self.rng.integers(len(self.snapshots) - 1))]
+        name = self.names[int(self.rng.choice(len(self.names), p=self.probs))]
+        if name not in self.agents:
+            self.agents[name] = PolicyAgent(name, deterministic=False, name=name)
+        return name, self.agents[name]
 
 
 class SelfPlayEnv(gym.Env):
     metadata = {"render_modes": []}
 
-    def __init__(self, max_kicks=60, kick_cost=0.01, shaping=0.1, gamma=0.99, seed=None):
+    def __init__(self, max_kicks=60, kick_cost=0.01, shaping=0.1, gamma=0.99,
+                 draw_penalty=0.3, seed=None):
         super().__init__()
         self.action_space = spaces.MultiDiscrete(ACTION_DIMS)
         self.observation_space = spaces.Box(-2.0, 2.0, shape=(OBS_DIM,), dtype=np.float32)
         self.max_kicks, self.kick_cost, self.shaping, self.gamma = max_kicks, kick_cost, shaping, gamma
+        self.draw_penalty = draw_penalty
         self.rng = np.random.default_rng(seed)
         self.pool = OpponentPool(self.rng)
         self.match = Match()
 
     # called from the training process through VecEnv.env_method
-    def add_opponent(self, path: str):
-        self.pool.add(path)
+    def set_opponents(self, names, probs):
+        self.pool.set(names, probs)
 
     def _potential(self) -> float:
         ball = self.match.positions()[0]
@@ -93,7 +97,7 @@ class SelfPlayEnv(gym.Env):
             self.rng = np.random.default_rng(seed)
             self.pool.reseed(self.rng)
         self.me = int(self.rng.integers(2))
-        self.opponent = self.pool.sample()
+        self.opp_name, self.opponent = self.pool.sample()
         self.match.reset(kickoff_team=int(self.rng.integers(2)))
         self.kicks = 0
         self._opponent_moves()               # a kick-off can't score: always None here
@@ -107,11 +111,14 @@ class SelfPlayEnv(gym.Env):
 
         reward = -self.kick_cost
         info = {"foul": res.foul, "events": res.n_events}
-        if goal is not None:
+        if goal is not None:                                  # Phi(terminal) = 0
             won = goal == self.me
-            reward += (1.0 if won else -1.0) - phi            # Phi(terminal) = 0
-            info["point_won"] = won
+            reward += (1.0 if won else -1.0) - phi
+            info.update(point_won=won, outcome=float(won), opponent=self.opp_name)
+            return self.match.observe(self.me), reward, True, False, info
+        if self.kicks >= self.max_kicks:                      # draw: a real (penalised) end
+            reward += -self.draw_penalty - phi
+            info.update(outcome=0.5, opponent=self.opp_name)
             return self.match.observe(self.me), reward, True, False, info
         reward += self.gamma * self._potential() - phi
-        truncated = self.kicks >= self.max_kicks
-        return self.match.observe(self.me), reward, False, truncated, info
+        return self.match.observe(self.me), reward, False, False, info
