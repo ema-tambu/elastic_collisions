@@ -6,6 +6,16 @@ import numpy as np
 from football import Match
 
 
+def kick(m: Match, agent, team: int):
+    """`agent` kicks for `team`: a discrete action (policy grid) or, for agents
+    with `continuous = True`, (player, power, canonical angle in degrees)."""
+    a = agent.act(m.observe(team))
+    if getattr(agent, "continuous", False):
+        p, power, ang = a
+        return m.kick(int(p), float(power), m.world_angle(team, float(ang)))
+    return m.kick_action(a)
+
+
 def play_match(agent0, agent1, kickoff_team=0, max_kicks=400, record=False):
     """Full match to GOALS_TO_WIN. Returns (winner or None if kick limit, score, kicks[, log])."""
     m = Match()
@@ -14,10 +24,9 @@ def play_match(agent0, agent1, kickoff_team=0, max_kicks=400, record=False):
     log = []
     for kicks in range(1, max_kicks + 1):
         team = m.turn
-        action = agents[team].act(m.observe(team))
-        res = m.kick_action(action)
+        res = kick(m, agents[team], team)
         if record:
-            log.append({"team": team, "action": [int(a) for a in action],
+            log.append({"team": team,
                         "goal": res.goal_team, "foul": res.foul, "record": res.record.tolist()})
         if m.over:
             winner = 0 if m.score[0] > m.score[1] else 1
@@ -37,7 +46,7 @@ def point_win_rate(agent, opponent, n_points=100, max_kicks=60, seed=0):
         agents = {side: agent, 1 - side: opponent}
         for k in range(max_kicks):
             team = m.turn
-            res = m.kick_action(agents[team].act(m.observe(team)))
+            res = kick(m, agents[team], team)
             if res.goal_team is not None:
                 wins += res.goal_team == side
                 break
