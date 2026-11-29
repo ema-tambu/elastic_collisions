@@ -81,8 +81,100 @@ const ui = {
   status: el("status"), info: el("engine-info"),
   score: [el("score-0"), el("score-1")], side: [el("side-0"), el("side-1")],
   time: el("stat-time"), events: el("stat-events"), energy: el("stat-energy"),
-  skip: el("btn-skip"), trails: el("btn-trails"), reset: el("btn-reset"),
+  skip: el("btn-skip"), trails: el("btn-trails"), reset: el("btn-reset"), sound: el("btn-sound"),
 };
+
+// ---------------------------------------------------------------------------
+// Sound: collisions are synthesised with Web Audio (no audio files). Disk on
+// disk is a short hard "clack", a disk on the wooden cushion a low thud, a
+// disk on a post a thin metallic tick. Loudness follows the impact speed.
+// ---------------------------------------------------------------------------
+const SOUND_KEY = "elastic-collisions-sound";
+const sound = {
+  on: (() => { try { return localStorage.getItem(SOUND_KEY) !== "off"; } catch { return true; } })(),
+  ctx: null, out: null, noise: null,
+  quiet: false,           // set while skipping to the end of a shot
+  frameCount: 0,          // sounds started in the current frame (caps bursts)
+};
+
+// Browsers only allow audio after a user gesture: called from input handlers.
+function unlockAudio() {
+  if (!sound.on) return;
+  if (!sound.ctx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    sound.ctx = new AC();
+    const comp = sound.ctx.createDynamicsCompressor();
+    sound.out = sound.ctx.createGain();
+    sound.out.gain.value = 0.8;
+    sound.out.connect(comp).connect(sound.ctx.destination);
+    const len = Math.round(sound.ctx.sampleRate * 0.25);
+    sound.noise = sound.ctx.createBuffer(1, len, sound.ctx.sampleRate);
+    const data = sound.noise.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+  }
+  if (sound.ctx.state === "suspended") sound.ctx.resume();
+}
+
+function envGain(t, peak, decay) {
+  const g = sound.ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(peak, t + 0.002);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + decay);
+  g.connect(sound.out);
+  return g;
+}
+
+function tone(t, type, f0, f1, peak, decay) {
+  const o = sound.ctx.createOscillator();
+  o.type = type;
+  o.frequency.setValueAtTime(f0, t);
+  o.frequency.exponentialRampToValueAtTime(f1, t + decay);
+  o.connect(envGain(t, peak, decay));
+  o.start(t); o.stop(t + decay + 0.02);
+}
+
+function noiseBurst(t, filter, freq, q, peak, decay) {
+  const src = sound.ctx.createBufferSource();
+  src.buffer = sound.noise;
+  src.playbackRate.value = 0.9 + 0.2 * Math.random();
+  const f = sound.ctx.createBiquadFilter();
+  f.type = filter; f.frequency.value = freq; f.Q.value = q;
+  src.connect(f).connect(envGain(t, peak, decay));
+  src.start(t); src.stop(t + decay + 0.02);
+}
+
+// kind: "disk" | "wall" | "post"; impact: speed change (m/s); light: ball involved
+function playHit(kind, impact, light) {
+  if (!sound.on || sound.quiet || !sound.ctx || sound.ctx.state !== "running") return;
+  if (impact < 0.05 || sound.frameCount >= 4) return;
+  sound.frameCount++;
+  const v = Math.min(1, impact / settings.maxVelocity);
+  const amp = 0.08 + 0.9 * Math.pow(v, 0.75);
+  const t = sound.ctx.currentTime + 0.005;
+  const detune = 0.94 + 0.12 * Math.random();
+  if (kind === "disk") {
+    const f = (light ? 1500 : 1150) * detune;          // the light ball clicks higher
+    noiseBurst(t, "bandpass", 2 * f, 1.2, 0.55 * amp, 0.035);
+    tone(t, "triangle", f, f * 0.8, 0.45 * amp, 0.06);
+  } else if (kind === "wall") {
+    tone(t, "sine", 170 * detune, 85, 0.9 * amp, 0.14);
+    noiseBurst(t, "lowpass", 900, 0.7, 0.45 * amp, 0.05);
+  } else {
+    tone(t, "sine", 2400 * detune, 2300, 0.22 * amp, 0.25);
+    tone(t, "sine", 3700 * detune, 3600, 0.12 * amp, 0.16);
+    noiseBurst(t, "highpass", 5000, 0.7, 0.2 * amp, 0.015);
+  }
+}
+
+function setSound(on) {
+  sound.on = on;
+  try { localStorage.setItem(SOUND_KEY, on ? "on" : "off"); } catch { /* private mode */ }
+  ui.sound.classList.toggle("active", on);
+  ui.sound.setAttribute("aria-pressed", String(on));
+  if (on) unlockAudio();
+  else if (sound.ctx) sound.ctx.suspend();
+}
 
 // ---------------------------------------------------------------------------
 // State
@@ -112,8 +204,12 @@ let frameNow = 0;             // timestamp of the frame being computed (rAF cloc
 
 let aim = null;               // { disk, started, downX, downY, dragged, leftDisk, power, angle, dir }
 let hover = -1;
+let touchUI = matchMedia("(pointer: coarse)").matches;   // updated by the last pointer used
 let mouse = { x: 0, y: 0 };   // world coordinates
-let view = { scale: 1, ox: 0, oy: 0, cssW: 0, cssH: 0, dpr: 1 };
+// The pitch is drawn in a "virtual" landscape frame (vw x vh CSS px). On a
+// portrait phone that frame is rotated by 90 degrees onto the canvas, so the
+// pitch runs top to bottom (Red defends the bottom goal).
+let view = { scale: 1, ox: 0, oy: 0, cssW: 0, cssH: 0, vw: 0, vh: 0, dpr: 1, rot: false };
 
 // ---------------------------------------------------------------------------
 // Engine setup
@@ -225,11 +321,13 @@ function evaluate(t) {
   }
 }
 
-// Called once when playback crosses event k: extend trails and flash the disks
-// whose velocity jumped (i.e. took part in the collision).
+// Called once when playback crosses event k: extend trails, flash the disks
+// whose velocity jumped (i.e. took part in the collision) and play its sound.
+// Two disks jump in a disk-disk collision, one against a wall or a post.
 function onEvent(k) {
   const { rec, stride } = shot;
   const dt = rec[k * stride] - rec[(k - 1) * stride];
+  const hit = [];                                    // [disk, |Δv|]
   for (let i = 0; i < N; i++) {
     const o = k * stride + 1 + 4 * i;
     const x = rec[o], y = rec[o + 1];
@@ -241,9 +339,20 @@ function onEvent(k) {
     const vBefore = Math.max(0, pv - A_FRIC * dt);
     let bx = 0, by = 0;
     if (pv > 0) { bx = rec[p + 2] / pv * vBefore; by = rec[p + 3] / pv * vBefore; }
-    if (Math.hypot(rec[o + 2] - bx, rec[o + 3] - by) > 1e-6) {
+    const dv = Math.hypot(rec[o + 2] - bx, rec[o + 3] - by);
+    if (dv > 1e-6) {
       flashes.push({ x, y, r: DISKS[i].r, born: frameNow });
+      hit.push([i, dv]);
     }
+  }
+  if (hit.length >= 2) {
+    playHit("disk", Math.max(...hit.map((h) => h[1])), hit.some((h) => h[0] === 0));
+  } else if (hit.length === 1) {
+    const [i, dv] = hit[0], o = k * stride + 1 + 4 * i;
+    const { halfW: X, goalHalf: G, postR } = PITCH;
+    const onPost = [-1, 1].some((s) => [-1, 1].some((t) =>
+      Math.hypot(rec[o] - s * X, rec[o + 1] - t * G) < DISKS[i].r + postR + 1e-3));
+    playHit(onPost ? "post" : "wall", dv, i === 0);
   }
 }
 
@@ -286,19 +395,28 @@ function scoreGoal(goal) {
 // ---------------------------------------------------------------------------
 // Input
 // ---------------------------------------------------------------------------
+// virtual frame <-> canvas CSS pixels
+const toScreen = (vx, vy) => (view.rot ? [vy, view.cssH - vx] : [vx, vy]);
+const fromScreen = (px, py) => (view.rot ? [view.cssH - py, px] : [px, py]);
+
+// Pointer -> world coordinates. Works outside the canvas too, so the aim can go
+// past the edge of the pitch (full power next to a wall).
 function toWorld(evt) {
   const rect = canvas.getBoundingClientRect();
   const px = evt.clientX - rect.left, py = evt.clientY - rect.top;
-  return { x: (px - view.ox) / view.scale, y: -(py - view.oy) / view.scale, px, py };
+  const [vx, vy] = fromScreen(px, py);
+  return { x: (vx - view.ox) / view.scale, y: -(vy - view.oy) / view.scale, px, py };
 }
 
 // Disk of the team to play under the pointer (the ball can't be kicked directly).
-function diskAt(x, y) {
+// A finger is less precise than a mouse: touches get a wider margin (~22 px).
+function diskAt(x, y, pointerType = "mouse") {
+  const slop = pointerType === "mouse" ? 0.08 : Math.max(0.08, 22 / view.scale);
   let best = -1, bestD = Infinity;
   for (let i = 0; i < N; i++) {
     if (DISKS[i].team !== turn) continue;
     const d = Math.hypot(x - pos[2 * i], y - pos[2 * i + 1]);
-    if (d < DISKS[i].r + 0.08 && d < bestD) { best = i; bestD = d; }
+    if (d < DISKS[i].r + slop && d < bestD) { best = i; bestD = d; }
   }
   return best;
 }
@@ -328,6 +446,8 @@ function startAim(i, w) {
 
 function cancelAim() { aim = null; setMode("idle"); }
 
+const INTERACTIVE = "button, input, select, textarea, summary, label, a, details";
+
 function releaseShot() {
   if (!aim) return;
   if (aim.power < 0.01) { cancelAim(); return; }
@@ -336,13 +456,17 @@ function releaseShot() {
   fire(disk, power, angle);
 }
 
-canvas.addEventListener("pointermove", (e) => {
+// Mouse: click a disk, move, click again (anywhere, also off the pitch) to
+// shoot; or press, drag and release. Touch: tap a disk, then put a finger
+// down, adjust and lift to shoot; or drag straight from the disk. Releasing
+// on the disk itself (no power) cancels.
+window.addEventListener("pointermove", (e) => {
   const w = toWorld(e);
   mouse = { x: w.x, y: w.y };
   if (mode === "aiming") {
     if (e.buttons && Math.hypot(w.px - aim.downX, w.py - aim.downY) > DRAG_THRESHOLD) aim.dragged = true;
     updateAim();
-  } else if (mode === "idle") {
+  } else if (mode === "idle" && e.target === canvas && e.pointerType === "mouse") {
     hover = diskAt(w.x, w.y);
     canvas.style.cursor = hover >= 0 ? "pointer" : "default";
   }
@@ -350,33 +474,48 @@ canvas.addEventListener("pointermove", (e) => {
 
 canvas.addEventListener("pointerleave", () => { hover = -1; });
 
-canvas.addEventListener("pointerdown", (e) => {
+window.addEventListener("pointerdown", (e) => {
+  unlockAudio();
+  touchUI = e.pointerType !== "mouse";
   if (e.button !== 0) return;
+  const onCanvas = e.target === canvas;
+  if (!onCanvas && (mode !== "aiming" || e.target.closest?.(INTERACTIVE))) return;
   const w = toWorld(e);
   mouse = { x: w.x, y: w.y };
-  if (mode === "idle") {
-    const i = diskAt(w.x, w.y);
+  if (mode === "idle" && onCanvas) {
+    const i = diskAt(w.x, w.y, e.pointerType);
     if (i >= 0) { canvas.setPointerCapture(e.pointerId); startAim(i, w); }
   } else if (mode === "aiming") {
     updateAim();
-    // a click back on the selected disk (before pulling the arrow out) deselects it
-    if (!aim.leftDisk) cancelAim(); else releaseShot();
+    if (e.pointerType === "mouse") {
+      // a click back on the selected disk (before pulling the arrow out) deselects it
+      if (!aim.leftDisk) cancelAim(); else releaseShot();
+    } else {
+      if (onCanvas) canvas.setPointerCapture(e.pointerId);
+      aim.dragged = true;                     // the shot goes when the finger lifts
+    }
   }
 });
 
-canvas.addEventListener("pointerup", () => {
+window.addEventListener("pointerup", () => {
   if (mode === "aiming" && aim.dragged) { updateAim(); releaseShot(); }
 });
 
-canvas.addEventListener("contextmenu", (e) => {
+window.addEventListener("pointercancel", () => {
+  if (mode === "aiming" && aim.dragged) cancelAim();
+});
+
+window.addEventListener("contextmenu", (e) => {
   if (mode === "aiming") { e.preventDefault(); cancelAim(); }
 });
 
 window.addEventListener("keydown", (e) => {
+  unlockAudio();
   if (e.target instanceof HTMLButtonElement && (e.key === " " || e.key === "Enter")) return;
   if (e.key === "Escape" && mode === "aiming") cancelAim();
   else if (e.key === " " && mode === "rolling") { e.preventDefault(); skip(); }
   else if (e.key === "t" || e.key === "T") toggleTrails();
+  else if (e.key === "m" || e.key === "M") setSound(!sound.on);
 });
 
 document.querySelectorAll(".speed button").forEach((b) => {
@@ -387,6 +526,8 @@ document.querySelectorAll(".speed button").forEach((b) => {
 });
 ui.skip.addEventListener("click", skip);
 ui.trails.addEventListener("click", toggleTrails);
+ui.sound.addEventListener("click", () => setSound(!sound.on));
+setSound(sound.on);
 ui.reset.addEventListener("click", () => {
   if (mode === "over" || score[0] + score[1] === 0 || confirm("Abandon this match and start a new one?")) newMatch();
 });
@@ -421,8 +562,10 @@ showSettings(settings);
 function skip() {
   if (mode !== "rolling") return;
   shot.simT = shot.tEnd;
+  sound.quiet = true;
   evaluate(shot.tEnd);   // cross all remaining events now (completes the trails)…
-  flashes = [];          // …without a burst of collision flashes
+  sound.quiet = false;
+  flashes = [];          // …without a burst of collision flashes or sounds
 }
 
 function toggleTrails() {
@@ -436,6 +579,7 @@ function setMode(m) {
   ui.reset.textContent = m === "over" ? "New match" : "Restart";
   if (m !== "idle") hover = -1;
   canvas.style.cursor = m === "aiming" ? "crosshair" : "default";
+  document.documentElement.classList.toggle("aiming", m === "aiming");   // no page scroll while aiming
 }
 
 // ---------------------------------------------------------------------------
@@ -446,14 +590,26 @@ const EXT_Y = PITCH.halfH + PITCH.goalDepth;
 
 function resize() {
   const cssW = canvas.parentElement.clientWidth;
-  const cssH = Math.min(cssW * EXT_Y / EXT_X, window.innerHeight * 0.72);
-  const scale = Math.min(cssW / (2 * EXT_X), cssH / (2 * EXT_Y));
+  const H = window.innerHeight;
+  const rot = H > 1.15 * window.innerWidth && cssW < 700;          // portrait phone / tablet
+  const cssH = rot ? Math.min(cssW * EXT_X / EXT_Y, H * 0.8)
+                   : Math.min(cssW * EXT_Y / EXT_X, H * (H < 520 ? 0.88 : 0.72));
+  const vw = rot ? cssH : cssW, vh = rot ? cssW : cssH;
+  const scale = Math.min(vw / (2 * EXT_X), vh / (2 * EXT_Y));
   const dpr = window.devicePixelRatio || 1;
   canvas.style.height = cssH + "px";
   canvas.width = Math.round(cssW * dpr);
   canvas.height = Math.round(cssH * dpr);
-  view = { scale, ox: cssW / 2, oy: cssH / 2, cssW, cssH, dpr };
+  view = { scale, ox: vw / 2, oy: vh / 2, cssW, cssH, vw, vh, dpr, rot };
 }
+
+// Pitch drawing uses the virtual frame; text is drawn upright in screen space.
+function worldTransform() {
+  const d = view.dpr;
+  if (view.rot) ctx.setTransform(0, -d, d, 0, 0, d * view.cssH);
+  else ctx.setTransform(d, 0, 0, d, 0, 0);
+}
+function screenTransform() { ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0); }
 
 // world -> CSS pixel helpers (y axis up in world, down on screen)
 const sx = (x) => view.ox + x * view.scale;
@@ -467,7 +623,7 @@ function rectW(x0, y0, x1, y1) {   // world rectangle -> canvas rect path
 function drawPitch() {
   const { halfW: X, halfH: Y, goalHalf: G, goalDepth: D, postR } = PITCH;
   ctx.fillStyle = "#14181d";
-  ctx.fillRect(0, 0, view.cssW, view.cssH);
+  ctx.fillRect(0, 0, view.vw, view.vh);
 
   // cushion
   roundRect(sx(-EXT_X), sy(EXT_Y), sl(2 * EXT_X), sl(2 * EXT_Y), sl(0.3));
@@ -571,10 +727,13 @@ function drawDisks() {
     const d = DISKS[i], c = styleOf(i);
     const x = sx(pos[2 * i]), y = sy(pos[2 * i + 1]), r = sl(d.r);
 
+    // light from the top left of the screen, also when the pitch is rotated
+    const [shx, shy] = view.rot ? [-0.16 * r, 0.12 * r] : [0.12 * r, 0.16 * r];
     ctx.fillStyle = "rgba(0,0,0,0.28)";
-    ctx.beginPath(); ctx.arc(x + r * 0.12, y + r * 0.16, r, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x + shx, y + shy, r, 0, Math.PI * 2); ctx.fill();
 
-    const g = ctx.createRadialGradient(x - r * 0.35, y - r * 0.4, r * 0.1, x, y, r);
+    const [hlx, hly] = view.rot ? [0.4 * r, -0.35 * r] : [-0.35 * r, -0.4 * r];
+    const g = ctx.createRadialGradient(x + hlx, y + hly, r * 0.1, x, y, r);
     g.addColorStop(0, "#ffffff");
     g.addColorStop(0.25, c.fill);
     g.addColorStop(1, c.edge);
@@ -638,16 +797,22 @@ function drawAim(now) {
   ctx.closePath(); ctx.fill();
 
   if (aim.leftDisk) {
+    // upright label just past the arrow tip, kept inside the canvas
     const label = `${Math.round(aim.power * 100)}%  ·  ${((aim.angle + 360) % 360).toFixed(0)}°`;
+    screenTransform();
     ctx.font = "600 13px system-ui, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    const tx = sx(x1) + ux * 34, ty = sy(y1) - uy * 22;
-    ctx.fillStyle = "rgba(10,14,18,0.7)";
+    const [px, py] = toScreen(sx(x1), sy(y1));
+    const [dx, dy] = view.rot ? [-uy, -ux] : [ux, -uy];       // arrow direction on screen
     const w = ctx.measureText(label).width + 14;
+    const tx = Math.min(view.cssW - w / 2 - 4, Math.max(w / 2 + 4, px + dx * (w / 2 + 12)));
+    const ty = Math.min(view.cssH - 15, Math.max(15, py + dy * 22));
+    ctx.fillStyle = "rgba(10,14,18,0.7)";
     roundRect(tx - w / 2, ty - 11, w, 22, 6); ctx.fill();
     ctx.fillStyle = "#fff";
     ctx.fillText(label, tx, ty);
+    worldTransform();
   }
 }
 
@@ -659,22 +824,26 @@ function drawBanner(now) {
   const fadeIn = Math.min(1, age / 180);
   const fadeOut = banner.sticky ? 1 : Math.min(1, (life - age) / 400);
   ctx.globalAlpha = Math.max(0, Math.min(fadeIn, fadeOut));
-  const cx = view.ox, cy = view.oy;
-  ctx.font = "650 30px system-ui, sans-serif";
+  screenTransform();
+  const cx = view.cssW / 2, cy = view.cssH / 2;
+  const k = Math.min(1, view.cssW / 440);                  // smaller on narrow screens
+  const big = `650 ${Math.round(30 * k)}px system-ui, sans-serif`;
+  const small = `500 ${Math.max(12, Math.round(15 * k))}px system-ui, sans-serif`;
+  ctx.font = big;
   const w1 = ctx.measureText(banner.title).width;
-  ctx.font = "500 15px system-ui, sans-serif";
+  ctx.font = small;
   const w2 = ctx.measureText(banner.sub).width;
-  const w = Math.max(w1, w2) + 56;
+  const w = Math.min(view.cssW - 12, Math.max(w1, w2) + 56 * k);
   ctx.fillStyle = "rgba(12,16,20,0.78)";
-  roundRect(cx - w / 2, cy - 42, w, 84, 12); ctx.fill();
+  roundRect(cx - w / 2, cy - 42 * k, w, 84 * k, 12); ctx.fill();
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillStyle = "#fff";
-  ctx.font = "650 30px system-ui, sans-serif";
-  ctx.fillText(banner.title, cx, cy - 11);
+  ctx.font = big;
+  ctx.fillText(banner.title, cx, cy - 11 * k);
   ctx.fillStyle = "#b9c2cb";
-  ctx.font = "500 15px system-ui, sans-serif";
-  ctx.fillText(banner.sub, cx, cy + 22);
+  ctx.font = small;
+  ctx.fillText(banner.sub, cx, cy + 22 * k, view.cssW - 24);
   ctx.globalAlpha = 1;
 }
 
@@ -707,11 +876,14 @@ function updateHud() {
   const team = TEAMS[turn].name;
   if (mode === "idle") ui.status.textContent = kickoffPending
     ? `${team} to kick off — a goal straight from the kick-off doesn't count`
-    : `${team} to play — pick one of your disks`;
+    : `${team} to play — ${touchUI ? "tap" : "pick"} one of your disks`;
   else if (mode === "aiming") {
-    ui.status.textContent = aim.leftDisk
-      ? `${team} aiming — power ${Math.round(aim.power * 100)}%, ${((aim.angle + 360) % 360).toFixed(1)}° · click to shoot`
-      : "Move the mouse out of the disk to aim · click the disk again to cancel";
+    const p = `power ${Math.round(aim.power * 100)}%, ${((aim.angle + 360) % 360).toFixed(1)}°`;
+    ui.status.textContent = touchUI
+      ? (aim.leftDisk && aim.dragged ? `${team} aiming — ${p} · lift to shoot`
+                                     : "Touch and drag to aim, lift to shoot · back on the disk cancels")
+      : (aim.leftDisk ? `${team} aiming — ${p} · click to shoot`
+                      : "Move the mouse out of the disk to aim · click the disk again to cancel");
   } else if (mode === "rolling") ui.status.textContent = `Rolling at ${speed}× — Space to skip`;
   else if (mode === "pause") ui.status.textContent = `Kick-off: ${team}`;
   else if (mode === "over") ui.status.textContent = `Full time — ${TEAMS[score[0] > score[1] ? 0 : 1].name} wins ${score[0]}–${score[1]}`;
@@ -737,7 +909,8 @@ function frame(now) {
     setMode("idle");
   }
 
-  ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+  sound.frameCount = 0;
+  worldTransform();
   drawPitch();
   drawTrails();
   drawFlashes(now);

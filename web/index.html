@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#14181d">
   <title>Elastic Collisions — Disk Football</title>
   <meta name="description" content="Two-player disk football on an exact, event-driven physics engine (C++ compiled to WebAssembly).">
   <link rel="icon" href="icon.png">
@@ -21,7 +22,7 @@
     </header>
 
     <div id="stage">
-      <canvas id="table" aria-label="Football pitch. Click one of your disks, aim with the mouse, click again to shoot."></canvas>
+      <canvas id="table" aria-label="Football pitch. Pick one of your disks, aim (arrow length is power), then shoot."></canvas>
     </div>
 
     <section id="hud">
@@ -39,6 +40,7 @@
         </div>
         <button id="btn-skip" title="Jump to the end of the shot (Space)">Skip</button>
         <button id="btn-trails" class="active" title="Show trajectories (T)">Trails</button>
+        <button id="btn-sound" class="active" title="Collision sounds (M)" aria-pressed="true">Sound</button>
         <button id="btn-reset" title="Start a new match">Restart</button>
       </div>
     </section>
@@ -67,8 +69,12 @@
     <footer>
       <p>
         Two players, one screen. Take turns flicking one of your own disks into the ball; first to
-        3 goals wins. Click a disk, aim with the mouse (arrow length = power), click again to shoot —
-        or drag and release. <kbd>Esc</kbd> cancels.
+        3 goals wins.
+        <span class="for-mouse">Click a disk, aim with the mouse (arrow length = power; the mouse can
+        leave the pitch), click again to shoot — or drag and release. <kbd>Esc</kbd> cancels.</span>
+        <span class="for-touch">Tap a disk, then touch and drag to aim (arrow length = power) and lift
+        to shoot — or drag straight from the disk. Lifting on the disk cancels. On a phone held
+        upright, Red defends the bottom goal.</span>
       </p>
       <p id="engine-info" class="muted"></p>
     </footer>

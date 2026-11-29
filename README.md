@@ -25,6 +25,9 @@ Two-player disk football: take turns flicking your disks into the ball. First to
 
 `web/` contains a two-player disk football game: 5 disks per team plus a ball, two goals, first to 3 goals wins.
 Players take turns. Click one of your disks, aim with the mouse (the arrow length sets the power), then click again to shoot.
+The mouse can leave the pitch while aiming, so a disk next to a wall can still shoot at full power.
+On touch screens, tap a disk, then drag to aim and lift to shoot. On a phone held upright the pitch is drawn vertically.
+Collisions make sounds, synthesised in the browser: different ones for disk on disk, disk on wall and disk on post. Press M to mute.
 A goal straight from the kick-off doesn't count: it's a foul, and the other team kicks off.
 The Settings panel adjusts player disk size and mass, ball mass, friction and kick speed. A change starts a new match.
 

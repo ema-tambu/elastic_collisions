@@ -84,7 +84,13 @@ canvas {
   border-radius: 14px;
   touch-action: none;           /* pointer events drive aiming on touch screens */
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
+html { -webkit-tap-highlight-color: transparent; }
+button { touch-action: manipulation; }
+/* while aiming, a finger dragged past the pitch must not scroll the page */
+html.aiming, html.aiming body { touch-action: none; overscroll-behavior: none; }
 
 #hud {
   display: flex;
@@ -168,4 +174,39 @@ kbd {
   padding: 1px 5px;
   border: 1px solid var(--line);
   border-radius: 4px;
+}
+
+.for-touch { display: none; }
+@media (pointer: coarse) {
+  .for-touch { display: inline; }
+  .for-mouse { display: none; }
+  button { padding: 8px 14px; }           /* finger-sized targets */
+}
+
+/* phones */
+@media (max-width: 640px) {
+  main {
+    padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right))
+             20px max(10px, env(safe-area-inset-left));
+  }
+  header { gap: 4px 12px; margin-bottom: 8px; }
+  h1 { font-size: 16px; flex: 0 1 auto; }
+  .scoreboard { gap: 8px; font-size: 14px; }
+  .scoreboard .score { font-size: 22px; }
+  #status { flex-basis: 100%; text-align: left; font-size: 13px; min-height: 2.9em; }
+  canvas { border-radius: 10px; }
+  #hud { padding: 8px 10px; gap: 10px; margin-top: 10px; }
+  .stats { gap: 16px; }
+  .stats dd { font-size: 15px; }
+  .controls { width: 100%; }
+  .controls > button { flex: 1 1 auto; }
+  footer { font-size: 13px; }
+}
+
+/* landscape phones: little height, keep the pitch big */
+@media (max-height: 520px) and (orientation: landscape) {
+  main { padding-top: 6px; }
+  header { margin-bottom: 4px; }
+  h1 { display: none; }
+  #status { font-size: 13px; }
 }
